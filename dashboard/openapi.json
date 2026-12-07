@@ -1,0 +1,2262 @@
+{
+  "components": {
+    "schemas": {
+      "AccountState": {
+        "additionalProperties": false,
+        "properties": {
+          "balance": {
+            "title": "Balance",
+            "type": "string"
+          },
+          "day_start_equity": {
+            "title": "Day Start Equity",
+            "type": "string"
+          },
+          "equity": {
+            "title": "Equity",
+            "type": "string"
+          },
+          "free_margin": {
+            "title": "Free Margin",
+            "type": "string"
+          },
+          "margin_level_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margin Level Pct"
+          },
+          "margin_used": {
+            "title": "Margin Used",
+            "type": "string"
+          },
+          "peak_equity": {
+            "title": "Peak Equity",
+            "type": "string"
+          },
+          "start_capital": {
+            "title": "Start Capital",
+            "type": "string"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ts_ns",
+          "balance",
+          "equity",
+          "margin_used",
+          "free_margin",
+          "margin_level_pct",
+          "start_capital",
+          "day_start_equity",
+          "peak_equity"
+        ],
+        "title": "AccountState",
+        "type": "object"
+      },
+      "BacktestDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "equity": {
+            "items": {
+              "$ref": "#/components/schemas/EquityPoint"
+            },
+            "title": "Equity",
+            "type": "array"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "title": "Metrics",
+            "type": "object"
+          },
+          "n_trades": {
+            "title": "N Trades",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "meta",
+          "metrics",
+          "equity",
+          "n_trades"
+        ],
+        "title": "BacktestDetail",
+        "type": "object"
+      },
+      "BacktestRun": {
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "title": "Metrics",
+            "type": "object"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "meta",
+          "metrics"
+        ],
+        "title": "BacktestRun",
+        "type": "object"
+      },
+      "Bar": {
+        "additionalProperties": false,
+        "properties": {
+          "c": {
+            "title": "C",
+            "type": "string"
+          },
+          "closed": {
+            "title": "Closed",
+            "type": "boolean"
+          },
+          "h": {
+            "title": "H",
+            "type": "string"
+          },
+          "l": {
+            "title": "L",
+            "type": "string"
+          },
+          "n_ticks": {
+            "minimum": 0,
+            "title": "N Ticks",
+            "type": "integer"
+          },
+          "o": {
+            "title": "O",
+            "type": "string"
+          },
+          "open_ts_ns": {
+            "minimum": 0,
+            "title": "Open Ts Ns",
+            "type": "integer"
+          },
+          "spread_avg": {
+            "title": "Spread Avg",
+            "type": "string"
+          },
+          "tf": {
+            "title": "Tf",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tf",
+          "open_ts_ns",
+          "o",
+          "h",
+          "l",
+          "c",
+          "n_ticks",
+          "spread_avg",
+          "closed"
+        ],
+        "title": "Bar",
+        "type": "object"
+      },
+      "ClosedTrade": {
+        "additionalProperties": false,
+        "properties": {
+          "closed_ts_ns": {
+            "minimum": 0.0,
+            "title": "Closed Ts Ns",
+            "type": "integer"
+          },
+          "costs": {
+            "title": "Costs",
+            "type": "string"
+          },
+          "entry": {
+            "title": "Entry",
+            "type": "string"
+          },
+          "exit": {
+            "title": "Exit",
+            "type": "string"
+          },
+          "lots": {
+            "title": "Lots",
+            "type": "string"
+          },
+          "opened_ts_ns": {
+            "minimum": 0.0,
+            "title": "Opened Ts Ns",
+            "type": "integer"
+          },
+          "pnl_gross": {
+            "title": "Pnl Gross",
+            "type": "string"
+          },
+          "pnl_net": {
+            "title": "Pnl Net",
+            "type": "string"
+          },
+          "position_id": {
+            "title": "Position Id",
+            "type": "integer"
+          },
+          "side": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "strategy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Id"
+          }
+        },
+        "required": [
+          "position_id",
+          "strategy_id",
+          "side",
+          "lots",
+          "entry",
+          "exit",
+          "pnl_gross",
+          "costs",
+          "pnl_net",
+          "opened_ts_ns",
+          "closed_ts_ns"
+        ],
+        "title": "ClosedTrade",
+        "type": "object"
+      },
+      "ConnectionState": {
+        "enum": [
+          "connected",
+          "reconnecting",
+          "down"
+        ],
+        "title": "ConnectionState",
+        "type": "string"
+      },
+      "ConnectionStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "link": {
+            "$ref": "#/components/schemas/Link",
+            "default": "openapi"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ConnectionState"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state",
+          "ts_ns"
+        ],
+        "title": "ConnectionStatus",
+        "type": "object"
+      },
+      "EquityPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "balance": {
+            "title": "Balance",
+            "type": "string"
+          },
+          "equity": {
+            "title": "Equity",
+            "type": "string"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ts_ns",
+          "equity",
+          "balance"
+        ],
+        "title": "EquityPoint",
+        "type": "object"
+      },
+      "ExecutionReport": {
+        "additionalProperties": false,
+        "properties": {
+          "ack_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ack Latency Ms"
+          },
+          "broker_order_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broker Order Id"
+          },
+          "client_order_id": {
+            "format": "uuid",
+            "title": "Client Order Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "exec_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exec Id"
+          },
+          "fill_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill Price"
+          },
+          "filled_lots": {
+            "title": "Filled Lots",
+            "type": "string"
+          },
+          "position_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position Id"
+          },
+          "route": {
+            "$ref": "#/components/schemas/ExecutionRoute",
+            "default": "openapi"
+          },
+          "send_ts_ns": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Send Ts Ns"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OrderState"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "client_order_id",
+          "broker_order_id",
+          "position_id",
+          "state",
+          "filled_lots",
+          "fill_price",
+          "ts_ns",
+          "send_ts_ns",
+          "ack_latency_ms",
+          "error"
+        ],
+        "title": "ExecutionReport",
+        "type": "object"
+      },
+      "ExecutionRoute": {
+        "description": "Which transport carries order actions. Only OPENAPI is allowed (ADR-009).",
+        "enum": [
+          "fix",
+          "openapi"
+        ],
+        "title": "ExecutionRoute",
+        "type": "string"
+      },
+      "GateStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "min_trades": {
+            "minimum": 0.0,
+            "title": "Min Trades",
+            "type": "integer"
+          },
+          "n_trades": {
+            "minimum": 0.0,
+            "title": "N Trades",
+            "type": "integer"
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank"
+          },
+          "rolling_sharpe": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rolling Sharpe"
+          },
+          "strategy_id": {
+            "title": "Strategy Id",
+            "type": "string"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "strategy_id",
+          "enabled",
+          "rolling_sharpe",
+          "n_trades",
+          "threshold",
+          "min_trades",
+          "rank",
+          "ts_ns"
+        ],
+        "title": "GateStatus",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "KillRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": "KILL",
+            "title": "Confirm",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "title": "KillRequest",
+        "type": "object"
+      },
+      "KillResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          },
+          "already_killed": {
+            "title": "Already Killed",
+            "type": "boolean"
+          },
+          "kill": {
+            "$ref": "#/components/schemas/KillState"
+          }
+        },
+        "required": [
+          "accepted",
+          "already_killed",
+          "kill"
+        ],
+        "title": "KillResponse",
+        "type": "object"
+      },
+      "KillState": {
+        "additionalProperties": false,
+        "properties": {
+          "killed": {
+            "title": "Killed",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "killed",
+          "reason",
+          "ts_ns"
+        ],
+        "title": "KillState",
+        "type": "object"
+      },
+      "LatencyPercentiles": {
+        "additionalProperties": false,
+        "properties": {
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "p50": {
+            "title": "P50",
+            "type": "number"
+          },
+          "p95": {
+            "title": "P95",
+            "type": "number"
+          },
+          "p99": {
+            "title": "P99",
+            "type": "number"
+          }
+        },
+        "required": [
+          "n",
+          "p50",
+          "p95",
+          "p99"
+        ],
+        "title": "LatencyPercentiles",
+        "type": "object"
+      },
+      "LatencySample": {
+        "additionalProperties": false,
+        "properties": {
+          "ms": {
+            "minimum": 0.0,
+            "title": "Ms",
+            "type": "number"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stage",
+          "ms",
+          "ts_ns"
+        ],
+        "title": "LatencySample",
+        "type": "object"
+      },
+      "LatencySummary": {
+        "additionalProperties": false,
+        "properties": {
+          "stages": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LatencyPercentiles"
+            },
+            "title": "Stages",
+            "type": "object"
+          }
+        },
+        "required": [
+          "stages"
+        ],
+        "title": "LatencySummary",
+        "type": "object"
+      },
+      "LimitsView": {
+        "additionalProperties": false,
+        "description": "``GET /limits`` (additive to CONTRACTS \u00a77): thresholds the UI draws against.\nPercentages are fractions (0.25 = 25%), except the margin ones which are percent.",
+        "properties": {
+          "daily_loss_pct": {
+            "title": "Daily Loss Pct",
+            "type": "string"
+          },
+          "display_tz": {
+            "title": "Display Tz",
+            "type": "string"
+          },
+          "env": {
+            "enum": [
+              "demo",
+              "live"
+            ],
+            "title": "Env",
+            "type": "string"
+          },
+          "hard_loss_kill_pct": {
+            "title": "Hard Loss Kill Pct",
+            "type": "string"
+          },
+          "margin_close_pct": {
+            "title": "Margin Close Pct",
+            "type": "string"
+          },
+          "margin_warn_pct": {
+            "title": "Margin Warn Pct",
+            "type": "string"
+          },
+          "max_spread": {
+            "title": "Max Spread",
+            "type": "string"
+          },
+          "sharpe_threshold": {
+            "title": "Sharpe Threshold",
+            "type": "string"
+          },
+          "stale_after_seconds": {
+            "title": "Stale After Seconds",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "trailing_dd_kill_pct": {
+            "title": "Trailing Dd Kill Pct",
+            "type": "string"
+          },
+          "ws_tick_hz": {
+            "title": "Ws Tick Hz",
+            "type": "number"
+          }
+        },
+        "required": [
+          "env",
+          "symbol",
+          "display_tz",
+          "daily_loss_pct",
+          "trailing_dd_kill_pct",
+          "hard_loss_kill_pct",
+          "margin_warn_pct",
+          "margin_close_pct",
+          "max_spread",
+          "stale_after_seconds",
+          "ws_tick_hz",
+          "sharpe_threshold"
+        ],
+        "title": "LimitsView",
+        "type": "object"
+      },
+      "Link": {
+        "description": "Which broker link a ConnectionStatus refers to (additive, ADR-006).",
+        "enum": [
+          "openapi",
+          "fix_trade",
+          "fix_quote"
+        ],
+        "title": "Link",
+        "type": "string"
+      },
+      "MarketState": {
+        "additionalProperties": false,
+        "properties": {
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "last_tick": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Tick"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "spread": {
+            "title": "Spread",
+            "type": "string"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "last_tick",
+          "spread",
+          "stale",
+          "connected"
+        ],
+        "title": "MarketState",
+        "type": "object"
+      },
+      "OrderIntent": {
+        "additionalProperties": false,
+        "properties": {
+          "client_order_id": {
+            "format": "uuid",
+            "title": "Client Order Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "limit_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Price"
+          },
+          "lots": {
+            "title": "Lots",
+            "type": "string"
+          },
+          "order_type": {
+            "$ref": "#/components/schemas/OrderType"
+          },
+          "side": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "signal": {
+            "$ref": "#/components/schemas/Signal"
+          },
+          "sl": {
+            "title": "Sl",
+            "type": "string"
+          },
+          "tp": {
+            "title": "Tp",
+            "type": "string"
+          },
+          "ttl_ms": {
+            "exclusiveMinimum": 0,
+            "title": "Ttl Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "client_order_id",
+          "signal",
+          "side",
+          "order_type",
+          "lots",
+          "limit_price",
+          "sl",
+          "tp",
+          "ttl_ms",
+          "label"
+        ],
+        "title": "OrderIntent",
+        "type": "object"
+      },
+      "OrderState": {
+        "enum": [
+          "PENDING_RISK",
+          "SENT",
+          "ACCEPTED",
+          "PARTIALLY_FILLED",
+          "FILLED",
+          "CLOSED",
+          "REJECTED",
+          "CANCELLED",
+          "EXPIRED"
+        ],
+        "title": "OrderState",
+        "type": "string"
+      },
+      "OrderType": {
+        "enum": [
+          "LIMIT",
+          "MARKET",
+          "STOP"
+        ],
+        "title": "OrderType",
+        "type": "string"
+      },
+      "Position": {
+        "additionalProperties": false,
+        "description": "Broker-reported position. ``sl``/``tp`` are None when the broker reports the\nposition unprotected (possible under FIX, ADR-006); risk treats that as an alarm.",
+        "properties": {
+          "entry_price": {
+            "title": "Entry Price",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "lots": {
+            "title": "Lots",
+            "type": "string"
+          },
+          "opened_ts_ns": {
+            "minimum": 0.0,
+            "title": "Opened Ts Ns",
+            "type": "integer"
+          },
+          "position_id": {
+            "title": "Position Id",
+            "type": "integer"
+          },
+          "side": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "sl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sl"
+          },
+          "strategy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Id"
+          },
+          "tp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tp"
+          },
+          "unrealized_pnl": {
+            "title": "Unrealized Pnl",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position_id",
+          "side",
+          "lots",
+          "entry_price",
+          "sl",
+          "tp",
+          "unrealized_pnl",
+          "opened_ts_ns",
+          "strategy_id"
+        ],
+        "title": "Position",
+        "type": "object"
+      },
+      "PositionsSnapshot": {
+        "additionalProperties": false,
+        "description": "Payload of the ``positions`` bus topic.",
+        "properties": {
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/Position"
+            },
+            "title": "Positions",
+            "type": "array"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "working_orders": {
+            "items": {
+              "$ref": "#/components/schemas/WorkingOrder"
+            },
+            "title": "Working Orders",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ts_ns",
+          "positions",
+          "working_orders"
+        ],
+        "title": "PositionsSnapshot",
+        "type": "object"
+      },
+      "RiskAction": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/RiskActionKind"
+          },
+          "position_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position Id"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "position_id",
+          "reason"
+        ],
+        "title": "RiskAction",
+        "type": "object"
+      },
+      "RiskActionKind": {
+        "enum": [
+          "CLOSE_POSITION",
+          "CLOSE_ALL",
+          "CANCEL_ALL",
+          "BLOCK_ENTRIES",
+          "KILL"
+        ],
+        "title": "RiskActionKind",
+        "type": "string"
+      },
+      "RiskDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "approved": {
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "checks": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "title": "Checks",
+            "type": "object"
+          },
+          "lots": {
+            "title": "Lots",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "sl": {
+            "title": "Sl",
+            "type": "string"
+          },
+          "tp": {
+            "title": "Tp",
+            "type": "string"
+          },
+          "tranche_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tranche Index"
+          }
+        },
+        "required": [
+          "approved",
+          "lots",
+          "tranche_index",
+          "sl",
+          "tp",
+          "reasons",
+          "checks"
+        ],
+        "title": "RiskDecision",
+        "type": "object"
+      },
+      "RiskEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/RiskEventKind"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/Severity"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "severity",
+          "ts_ns",
+          "message"
+        ],
+        "title": "RiskEvent",
+        "type": "object"
+      },
+      "RiskEventKind": {
+        "enum": [
+          "DAILY_LIMIT",
+          "COOLDOWN",
+          "TRAILING_DD_KILL",
+          "HARD_LOSS_KILL",
+          "MARGIN_WARN",
+          "MARGIN_CLOSE",
+          "SPREAD_BLOCK",
+          "SESSION_BLOCK",
+          "NEWS_BLOCK",
+          "STALE_DATA",
+          "DISCONNECTED",
+          "RECONCILE_MISMATCH",
+          "KILL_SWITCH",
+          "ORDER_REJECTED",
+          "UNPROTECTED_POSITION"
+        ],
+        "title": "RiskEventKind",
+        "type": "string"
+      },
+      "Severity": {
+        "enum": [
+          "info",
+          "warn",
+          "critical"
+        ],
+        "title": "Severity",
+        "type": "string"
+      },
+      "Side": {
+        "enum": [
+          "BUY",
+          "SELL"
+        ],
+        "title": "Side",
+        "type": "string"
+      },
+      "Signal": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "limit_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Price"
+          },
+          "order_type": {
+            "$ref": "#/components/schemas/OrderType"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "side": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "sl": {
+            "title": "Sl",
+            "type": "string"
+          },
+          "strategy_id": {
+            "title": "Strategy Id",
+            "type": "string"
+          },
+          "tp": {
+            "title": "Tp",
+            "type": "string"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "ttl_ms": {
+            "exclusiveMinimum": 0,
+            "title": "Ttl Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "strategy_id",
+          "ts_ns",
+          "side",
+          "order_type",
+          "limit_price",
+          "sl",
+          "tp",
+          "ttl_ms",
+          "confidence",
+          "reason"
+        ],
+        "title": "Signal",
+        "type": "object"
+      },
+      "StateResponse": {
+        "additionalProperties": false,
+        "description": "``GET /state``: everything the live page needs to render before the WS delivers.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "connections": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionStatus"
+            },
+            "title": "Connections",
+            "type": "array"
+          },
+          "gate": {
+            "items": {
+              "$ref": "#/components/schemas/GateStatus"
+            },
+            "title": "Gate",
+            "type": "array"
+          },
+          "kill": {
+            "$ref": "#/components/schemas/KillState"
+          },
+          "market": {
+            "$ref": "#/components/schemas/MarketState"
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/Position"
+            },
+            "title": "Positions",
+            "type": "array"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "working_orders": {
+            "items": {
+              "$ref": "#/components/schemas/WorkingOrder"
+            },
+            "title": "Working Orders",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ts_ns",
+          "account",
+          "positions",
+          "working_orders",
+          "market",
+          "gate",
+          "connections",
+          "kill"
+        ],
+        "title": "StateResponse",
+        "type": "object"
+      },
+      "Tick": {
+        "additionalProperties": false,
+        "properties": {
+          "ask": {
+            "title": "Ask",
+            "type": "string"
+          },
+          "bid": {
+            "title": "Bid",
+            "type": "string"
+          },
+          "recv_ts_ns": {
+            "minimum": 0.0,
+            "title": "Recv Ts Ns",
+            "type": "integer"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ts_ns",
+          "recv_ts_ns",
+          "bid",
+          "ask"
+        ],
+        "title": "Tick",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "WorkingOrder": {
+        "additionalProperties": false,
+        "description": "A pending order as the broker reports it (reconciliation / status).",
+        "properties": {
+          "broker_order_id": {
+            "title": "Broker Order Id",
+            "type": "integer"
+          },
+          "client_order_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Order Id"
+          },
+          "lots": {
+            "title": "Lots",
+            "type": "string"
+          },
+          "order_type": {
+            "$ref": "#/components/schemas/OrderType"
+          },
+          "position_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position Id"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "side": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "sl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sl"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OrderState"
+          },
+          "tp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tp"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "broker_order_id",
+          "client_order_id",
+          "position_id",
+          "side",
+          "order_type",
+          "lots",
+          "price",
+          "sl",
+          "tp",
+          "state",
+          "ts_ns"
+        ],
+        "title": "WorkingOrder",
+        "type": "object"
+      },
+      "WsAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AccountState"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "account",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsAccount",
+        "type": "object"
+      },
+      "WsBar": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Bar"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "bar",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsBar",
+        "type": "object"
+      },
+      "WsConnection": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ConnectionStatus"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "connection",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsConnection",
+        "type": "object"
+      },
+      "WsGate": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GateStatus"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "gate",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsGate",
+        "type": "object"
+      },
+      "WsKill": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/KillState"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "kill",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsKill",
+        "type": "object"
+      },
+      "WsLatency": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LatencySample"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "latency",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsLatency",
+        "type": "object"
+      },
+      "WsMessage": {
+        "discriminator": {
+          "mapping": {
+            "account": "#/components/schemas/WsAccount",
+            "bar": "#/components/schemas/WsBar",
+            "connection": "#/components/schemas/WsConnection",
+            "gate": "#/components/schemas/WsGate",
+            "kill": "#/components/schemas/WsKill",
+            "latency": "#/components/schemas/WsLatency",
+            "order.intent": "#/components/schemas/WsOrderIntent",
+            "order.report": "#/components/schemas/WsOrderReport",
+            "positions": "#/components/schemas/WsPositions",
+            "risk.action": "#/components/schemas/WsRiskAction",
+            "risk.decision": "#/components/schemas/WsRiskDecision",
+            "risk.event": "#/components/schemas/WsRiskEvent",
+            "signal": "#/components/schemas/WsSignal",
+            "tick": "#/components/schemas/WsTick",
+            "trade.closed": "#/components/schemas/WsTradeClosed"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/WsTick"
+          },
+          {
+            "$ref": "#/components/schemas/WsBar"
+          },
+          {
+            "$ref": "#/components/schemas/WsSignal"
+          },
+          {
+            "$ref": "#/components/schemas/WsRiskDecision"
+          },
+          {
+            "$ref": "#/components/schemas/WsOrderIntent"
+          },
+          {
+            "$ref": "#/components/schemas/WsOrderReport"
+          },
+          {
+            "$ref": "#/components/schemas/WsAccount"
+          },
+          {
+            "$ref": "#/components/schemas/WsPositions"
+          },
+          {
+            "$ref": "#/components/schemas/WsRiskEvent"
+          },
+          {
+            "$ref": "#/components/schemas/WsRiskAction"
+          },
+          {
+            "$ref": "#/components/schemas/WsLatency"
+          },
+          {
+            "$ref": "#/components/schemas/WsConnection"
+          },
+          {
+            "$ref": "#/components/schemas/WsGate"
+          },
+          {
+            "$ref": "#/components/schemas/WsKill"
+          },
+          {
+            "$ref": "#/components/schemas/WsTradeClosed"
+          }
+        ]
+      },
+      "WsOrderIntent": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OrderIntent"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "order.intent",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsOrderIntent",
+        "type": "object"
+      },
+      "WsOrderReport": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ExecutionReport"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "order.report",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsOrderReport",
+        "type": "object"
+      },
+      "WsPositions": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PositionsSnapshot"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "positions",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsPositions",
+        "type": "object"
+      },
+      "WsRiskAction": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RiskAction"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "risk.action",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsRiskAction",
+        "type": "object"
+      },
+      "WsRiskDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RiskDecision"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "risk.decision",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsRiskDecision",
+        "type": "object"
+      },
+      "WsRiskEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RiskEvent"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "risk.event",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsRiskEvent",
+        "type": "object"
+      },
+      "WsSignal": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Signal"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "signal",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsSignal",
+        "type": "object"
+      },
+      "WsTick": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Tick"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "tick",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsTick",
+        "type": "object"
+      },
+      "WsTradeClosed": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ClosedTrade"
+          },
+          "ts_ns": {
+            "minimum": 0,
+            "title": "Ts Ns",
+            "type": "integer"
+          },
+          "type": {
+            "const": "trade.closed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ts_ns",
+          "data"
+        ],
+        "title": "WsTradeClosed",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "xau-exec API",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/backtests": {
+      "get": {
+        "operationId": "list_backtests_backtests_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BacktestRun"
+                  },
+                  "title": "Response List Backtests Backtests Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Backtests"
+      }
+    },
+    "/backtests/{run_id}": {
+      "get": {
+        "operationId": "get_backtest_backtests__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Backtest"
+      }
+    },
+    "/equity": {
+      "get": {
+        "operationId": "get_equity_equity_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_points",
+            "required": false,
+            "schema": {
+              "default": 2000,
+              "maximum": 20000,
+              "minimum": 2,
+              "title": "Max Points",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EquityPoint"
+                  },
+                  "title": "Response Get Equity Equity Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Equity"
+      }
+    },
+    "/kill": {
+      "post": {
+        "description": "Ask the engine to run the kill switch. Idempotent; confirmation is the typed body.",
+        "operationId": "post_kill_kill_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Kill"
+      }
+    },
+    "/latency/summary": {
+      "get": {
+        "operationId": "get_latency_summary_latency_summary_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LatencySummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Latency Summary"
+      }
+    },
+    "/limits": {
+      "get": {
+        "operationId": "get_limits_limits_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Limits"
+      }
+    },
+    "/risk-events": {
+      "get": {
+        "operationId": "get_risk_events_risk_events_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RiskEvent"
+                  },
+                  "title": "Response Get Risk Events Risk Events Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Risk Events"
+      }
+    },
+    "/state": {
+      "get": {
+        "operationId": "get_state_state_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get State"
+      }
+    },
+    "/trades": {
+      "get": {
+        "operationId": "get_trades_trades_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ClosedTrade"
+                  },
+                  "title": "Response Get Trades Trades Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trades"
+      }
+    }
+  }
+}
