@@ -30,6 +30,7 @@ class SymbolSpec:  symbol_id: int; name: str; digits: int; pip_position: int
                    commission_per_lot_side: Dec        # USD per 1.00 lot per side
                    leverage_tiers: list[LeverageTier]
                    schedule: list[SessionInterval]
+                   fix_symbol_id: int | None = None   # additive (ADR-006): FIX tag 55 id, via 35=x
 class MarketState: last_tick: Tick | None; spread: Dec; stale: bool; connected: bool
 ```
 
@@ -79,8 +80,12 @@ class ExecutionReport:
     state: OrderState; filled_lots: Dec; fill_price: Dec | None
     ts_ns: TsNs; send_ts_ns: TsNs | None; ack_latency_ms: float | None; error: str | None
     route: ExecutionRoute = "fix"         # additive (ADR-006)
-    exec_id: str | None = None            # additive: FIX ExecID (tag 17), for de-duplication
+    exec_id: str | None = None            # additive: de-duplication key
 ```
+- `exec_id` rule (FIX): cTrader sends no ExecID (17), so the transport sets
+  `"{OrderID}:{ExecType}:{OrdStatus}:{CumQty}:{TransactTime}"` (tags 37:150:39:14:60).
+- `OrderIntent.ttl_ms` (FIX): the transport sends `126 ExpireTime` rounded **up** to whole seconds,
+  and the order manager **also** cancels locally at the TTL (backstop).
 
 ## 4. Risk events and actions (`engine/contracts/risk.py`)
 ```python

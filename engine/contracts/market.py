@@ -70,6 +70,9 @@ class SymbolSpec(Contract):
     commission_per_lot_side: Dec  # USD per 1.00 lot per side
     leverage_tiers: list[LeverageTier]
     schedule: list[SessionInterval]
+    # Additive (ADR-006): broker-specific FIX symbol id (tag 55), resolved at runtime via
+    # SecurityList (35=x). May differ from the Open API ``symbol_id``.
+    fix_symbol_id: int | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:

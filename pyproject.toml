@@ -16,6 +16,7 @@ dependencies = [
     "ctrader-open-api>=0.9",
     "protobuf>=3.20",
     "simplefix>=1.0.17",
+    "python-dotenv>=1.0",
 ]
 
 [dependency-groups]
@@ -65,4 +66,9 @@ markers = [
     "demo: hits the real cTrader DEMO API or FIX demo session (excluded from make verify)",
 ]
 addopts = "-ra --strict-markers"
-filterwarnings = ["error::pytest.PytestUnraisableExceptionWarning"]
+filterwarnings = [
+    "error::pytest.PytestUnraisableExceptionWarning",
+    # protobuf 3.20.1 (pinned by ctrader-open-api) on Python 3.12. Remove in T1.1, when the
+    # Open API .proto files are vendored and compiled with a current protobuf (ADR-007).
+    "ignore:datetime.datetime.utcfromtimestamp:DeprecationWarning:google.protobuf.internal.well_known_types",
+]

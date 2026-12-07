@@ -106,7 +106,8 @@ class ExecutionReport(Contract):
     send_ts_ns: TsNs | None
     ack_latency_ms: float | None
     error: str | None
-    # Additive (ADR-006): transport that produced the report and its unique execution id,
-    # used to de-duplicate repeated/resent reports (FIX ExecID, tag 17).
+    # Additive (ADR-006): transport that produced the report and a unique execution id used
+    # to de-duplicate repeated/resent reports. cTrader FIX sends no ExecID (17), so the FIX
+    # transport fills "{OrderID}:{ExecType}:{OrdStatus}:{CumQty}:{TransactTime}".
     route: ExecutionRoute = ExecutionRoute.FIX
     exec_id: str | None = None
