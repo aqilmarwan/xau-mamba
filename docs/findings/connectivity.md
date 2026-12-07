@@ -101,6 +101,18 @@ Quirks to design for:
 
 Cost per round trip at 0.01 lot = spread (median from the FIX QUOTE / Open API spot recording) × contract size × 0.01 + 2 × commission per side. Nothing is assumed until we can measure it.
 
+### 5a. T1.3 implementation notes (to verify once the app is active)
+- **Dynamic leverage tier `leverage`**: used as a plain ratio. `ProtoOATrader.leverageInCents` is explicitly in cents; the tier field documents no scaling.
+- **USD_PER_LOT commission**: treated as per side, since cTrader charges each deal. USD_PER_MILLION_USD and PERCENTAGE_OF_VALUE are converted to a per-lot figure at the current mid, so `commission_per_lot_side` is a snapshot at spec-load time.
+- **Minimum commission per deal** (`preciseMinCommission`, ×10^8) now fills `SymbolSpec.min_commission_per_side` (ADR-014); cost per side = max(rate × lots, minimum). A minimum in any currency other than USD (`minCommissionAsset`, or the quote asset for QUOTE_CURRENCY) is refused at spec load rather than converted.
+- **Rate limiter (accepted deviation from BRIEF §4.2):** it is a sliding-window log, not a token bucket. A full bucket admits about 2N requests in one sliding second; the sliding window guarantees at most 50 (general) or 5 (historical) in ANY 1-second window, which suits a hard server cap.
+- **Labels:** `OrderIntent.label` goes to `tradeData.label` unchanged and comes back as `Position.label` (ADR-014). Labels over 100 characters (the API maximum) are refused, never truncated, so attribution stays exact.
+- **Tick-history delta sign**: the docs don't say whether deltas mean previous-minus-current or current-minus-previous. The decoder infers the convention from the time deltas, keeps it across pages, and refuses ambiguous or inconsistent data. Verify against live-recorded ticks.
+- **Trendbars** are bid-only with no spread. Research should rebuild bars from downloaded bid/ask ticks with the shared `BarBuilder`.
+- **Marketable LIMIT** (BUY limit >= ask / SELL limit <= bid): does the server reject it or fill it at market? Unknown. The gateway does not pre-check, and the backtest assumes reject until demo answers (asked by quant-research).
+- **MARKET relative SL/TP** are computed from the quote at send time and anchored by the broker on the fill price, so the effective SL equals fill minus (ask at send minus the intent's SL) for a BUY.
+- **AccountState baselines**: `start_capital` is the first equity ever observed (persisted in `state/equity_baseline.json`); only a human resets it.
+
 ## 6. Contract changes requested
 
 The lead has already folded in:
@@ -150,7 +162,7 @@ Loaded at runtime by `engine/auth/credentials.py` from `.env.demo` plus the envi
 **Asyncio-native Open API client for everything: market data, account state, history and orders (ADR-009). No OpenApiPy/Twisted fallback is needed. The FIX QUOTE session is optional.**
 
 - The Open API client in `spike_openapi.py` is about 150 lines: TLS, framing, `clientMsgId` futures, a 10 s heartbeat, error mapping. It was verified against the real demo server, including error responses and server-side disconnects.
-- `ctrader-open-api` 0.9.2 pins `protobuf==3.20.1`, `Twisted==24.3.0` and `pyOpenSSL==24.1.0` [pkg], and its `__init__` imports Twisted. The interim shim `engine/transport/openapi_pb.py` avoids that import. **ADR-007:** T1.1 vendors the `.proto` files and compiles them with a current protobuf (C backend, no deprecation warning), then removes the dependency.
+- `ctrader-open-api` 0.9.2 pins `protobuf==3.20.1`, `Twisted==24.3.0` and `pyOpenSSL==24.1.0` [pkg], and its `__init__` imports Twisted. **Done in T1.1 (ADR-007):** the `.proto` files are vendored in `engine/transport/proto/` (Spotware commit a9676f2, sha256-pinned) and compiled with protoc from grpcio-tools 1.86.0. Runtime is protobuf 7.36 with the upb C backend. `ctrader-open-api` and Twisted are no longer dependencies.
 - T1.1 hardening for the Open API client:
   - reconnect with backoff and jitter → app auth → account auth → `ProtoOAReconcileReq` before any new order
   - token-bucket limits (50/s, 5/s historical)

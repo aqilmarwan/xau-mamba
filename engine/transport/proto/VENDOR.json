@@ -1,0 +1,12 @@
+{
+  "upstream": "https://github.com/spotware/openapi-proto-messages",
+  "commit": "a9676f27f40b60569fb8a510aeadedba901b74e9",
+  "license": "MIT (see LICENSE)",
+  "protoc": "grpcio-tools==1.86.0",
+  "sha256": {
+    "OpenApiCommonModelMessages.proto": "b95d7df670a7e890a53ec08f676198ace7bb0a074a4b07ff0b493c4be00a0dea",
+    "OpenApiCommonMessages.proto": "9816cd24b340dcc4eb28548eb4dd16735995d2a61889337591e5c4d8021652a2",
+    "OpenApiModelMessages.proto": "11b909c1dd3387bb9da3fd2c72eb6689bf1acafef7de5e708fd26a5bb8cac935",
+    "OpenApiMessages.proto": "bf6adbc2ef9f38690809c743fa2815ddb0162095fa8007588836b2ed72d60925"
+  }
+}
