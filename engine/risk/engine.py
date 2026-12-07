@@ -115,7 +115,11 @@ class DefaultRiskEngine:
         self._last_limits_ns: int | None = None
         self._order_ts: list[int] = []
         self._active: set[str] = set()
-        self._streak_trades = limits.merge_streak_history((), recent_closed_trades)
+        # R-6: bounded; >= consecutive_losses so a capped run still reaches the limit.
+        self._streak_cap = max(config.limits.consecutive_losses, 100)
+        self._streak_trades = limits.merge_streak_history(
+            (), recent_closed_trades, self._streak_cap
+        )
         self._limits_max_age_ns = int(config.filters.stale_after_seconds * NS_PER_S)
 
     # ------------------------------------------------------------------ state accessors
@@ -184,7 +188,7 @@ class DefaultRiskEngine:
             limits.check_cooldown(self._cooldown_until_ns, now_ns),
             check_margin_level(account, cfg.margin_guard),
             checks.check_positions_protected(positions),
-            filters.check_account_fresh(account, now_ns, f.stale_after_seconds),
+            filters.check_account_fresh(account, now_ns, f.stale_after_seconds, spec.schedule),
             filters.check_connected(market),
             filters.check_stale(market, now_ns, f.stale_after_seconds),
             filters.check_spread(market, f.max_spread),
@@ -202,7 +206,7 @@ class DefaultRiskEngine:
         results += [
             sltp,
             checks.check_same_direction(signal.side, positions, working_orders),
-            checks.check_no_working_entries(working_orders),
+            checks.check_no_working_entries(working_orders, positions),
             checks.check_max_positions(positions, cfg.sizing.max_positions),
             CheckResult("add_on_rule", ok_add, add_reason),
             checks.check_throttle(self._order_ts, now_ns, cfg.limits.max_orders_per_minute),
@@ -307,7 +311,12 @@ class DefaultRiskEngine:
         if self._day_lock_until_ns is not None and now_ns >= self._day_lock_until_ns:
             self._day_lock_until_ns = None
         daily = limits.daily_loss(account, lim.daily_loss_pct)
-        if daily.breached and self._day_lock_until_ns is None:
+        # R-2: a snapshot from before the current trading day still carries the previous
+        # day's day_start_equity; it must not latch a new lock for the whole new day.
+        pre_boundary = account.ts_ns < filters.trading_day_start_ns(schedule, now_ns)
+        if pre_boundary:
+            block.append("account state predates the current trading day")
+        if daily.breached and self._day_lock_until_ns is None and not pre_boundary:
             self._day_lock_until_ns = filters.next_trading_day_start_ns(schedule, now_ns)
             out.event(
                 RiskEventKind.DAILY_LIMIT,
@@ -321,7 +330,9 @@ class DefaultRiskEngine:
             block.append(why)
 
         # 3. consecutive-loss cooldown
-        self._streak_trades = limits.merge_streak_history(self._streak_trades, closed_trades_today)
+        self._streak_trades = limits.merge_streak_history(
+            self._streak_trades, closed_trades_today, self._streak_cap
+        )
         cu = limits.cooldown_until_ns(
             self._streak_trades, lim.consecutive_losses, lim.cooldown_minutes
         )
@@ -441,7 +452,7 @@ class DefaultRiskEngine:
         working_orders: Sequence[WorkingOrder],
         reason: str,
     ) -> None:
-        if checks.working_entry_orders(working_orders):
+        if checks.working_entry_orders(working_orders, positions):
             out.action(RiskActionKind.CANCEL_ALL, reason)
         if positions:
             out.action(RiskActionKind.CLOSE_ALL, reason)

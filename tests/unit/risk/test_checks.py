@@ -256,10 +256,36 @@ def test_working_entry_order_blocks_new_entry() -> None:
     r = check_no_working_entries([working(5)])
     assert not r.passed
     assert r.reason == "block: entry order(s) 5 still working"
-    # protective (position-linked) and terminal orders do not count
-    assert check_no_working_entries(
-        [working(6, position_id=1), working(7, state=OrderState.CANCELLED)]
-    ).passed
+    # terminal orders do not count
+    assert check_no_working_entries([working(7, state=OrderState.CANCELLED)]).passed
+
+
+def test_position_linked_order_is_an_entry_unless_it_reduces_exposure() -> None:
+    """Review R-1: the Open API links the unfilled remainder of a partially filled entry to
+    its position. Same side = still an entry; opposite side = a close in flight."""
+    buy = position(1, Side.BUY)
+    remainder = working(6, Side.BUY, position_id=1, state=OrderState.PARTIALLY_FILLED)
+    closing = working(8, Side.SELL, position_id=1, order_type=OrderType.MARKET, price=None)
+    assert checks.working_entry_orders([remainder], [buy]) == [remainder]
+    assert checks.working_entry_orders([closing], [buy]) == []
+    # linked to a position we don't know about: counted (conservative)
+    assert checks.working_entry_orders([closing], []) == [closing]
+    r = check_no_working_entries([remainder], [buy])
+    assert r.reason == "block: entry order(s) 6 still working"
+    assert check_no_working_entries([closing], [buy]).passed
+
+
+def test_partially_filled_entry_blocks_add_in_engine() -> None:
+    e = engine()
+    p1 = position(1)
+    remainder = working(6, position_id=1, state=OrderState.PARTIALLY_FILLED)
+    fresh(e, positions=[p1])
+    assert e.evaluate(signal(), account(), [p1], spec(), market(), EM_MIN, NOW).approved
+    d = e.evaluate(
+        signal(), account(), [p1], spec(), market(), EM_MIN, NOW, working_orders=[remainder]
+    )
+    assert not d.approved
+    assert d.checks["no_working_entry"] is False
 
 
 def test_tranche_3_blocked_when_positions_1_and_2_not_at_breakeven() -> None:

@@ -19,10 +19,11 @@ schedule it is given, a DST shift is just a different schedule.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import lru_cache
 from itertools import pairwise
 
 from engine.config import NewsEvent
@@ -34,6 +35,7 @@ __all__ = [
     "MIN_DAY_BREAK_S",
     "WEEK_NS",
     "WEEK_S",
+    "CompiledSchedule",
     "Gap",
     "check_account_fresh",
     "check_connected",
@@ -43,6 +45,7 @@ __all__ = [
     "check_stale",
     "check_weekend",
     "closed_gaps",
+    "compile_schedule",
     "current_spread",
     "fmt_ts",
     "in_break_flatten_window",
@@ -87,11 +90,24 @@ def week_start_ns(now_ns: int) -> int:
     return now_ns - (now_ns - EPOCH_SUNDAY_NS) % WEEK_NS
 
 
-def open_intervals(schedule: Sequence[SessionInterval]) -> list[tuple[int, int]]:
-    """Sorted, merged open intervals within ``[0, WEEK_S]``; wrapping intervals are split."""
+@dataclass(frozen=True, slots=True)
+class CompiledSchedule:
+    """Everything derived from a weekly schedule, computed once per distinct schedule.
+
+    ``gaps`` are sorted by start (the wrap-around gap, if any, is last), so iterating weeks
+    in ascending order and gaps in order yields closed periods in time order.
+    """
+
+    opens: tuple[tuple[int, int], ...]
+    gaps: tuple[Gap, ...]
+    day_breaks: tuple[Gap, ...]  # gaps >= MIN_DAY_BREAK_S; empty for 24/7 or never-open
+    weekend: Gap | None  # the longest gap; None for 24/7
+    never_open: bool
+
+
+def _merge_open(key: tuple[tuple[int, int], ...]) -> tuple[tuple[int, int], ...]:
     raw: list[tuple[int, int]] = []
-    for iv in schedule:
-        s, e = iv.start_s, iv.end_s
+    for s, e in key:
         if s < e:
             raw.append((s, e))
         elif s > e:
@@ -106,50 +122,64 @@ def open_intervals(schedule: Sequence[SessionInterval]) -> list[tuple[int, int]]
             merged[-1] = (merged[-1][0], max(merged[-1][1], e))
         else:
             merged.append((s, e))
-    return merged
+    return tuple(merged)
 
 
-def closed_gaps(schedule: Sequence[SessionInterval]) -> list[Gap]:
-    """Closed periods of the week, cyclic. An empty schedule is one week-long gap."""
-    opens = open_intervals(schedule)
+@lru_cache(maxsize=64)
+def _compile(key: tuple[tuple[int, int], ...]) -> CompiledSchedule:
+    opens = _merge_open(key)
     if not opens:
-        return [Gap(0, WEEK_S)]
+        full = Gap(0, WEEK_S)
+        return CompiledSchedule(opens, (full,), (), full, never_open=True)
     gaps = [Gap(e1, s2) for (_, e1), (s2, _) in pairwise(opens)]
     last_end, first_start = opens[-1][1], opens[0][0] + WEEK_S
     if first_start > last_end:
         gaps.append(Gap(last_end, first_start))
-    return gaps
+    weekend = max(gaps, key=lambda g: (g.length_s, -g.start_s)) if gaps else None
+    day_breaks = tuple(g for g in gaps if g.length_s >= MIN_DAY_BREAK_S)
+    return CompiledSchedule(opens, tuple(gaps), day_breaks, weekend, never_open=False)
+
+
+def compile_schedule(schedule: Sequence[SessionInterval]) -> CompiledSchedule:
+    """Memoised by the schedule's intervals (pure: same intervals, same result)."""
+    return _compile(tuple((iv.start_s, iv.end_s) for iv in schedule))
+
+
+def open_intervals(schedule: Sequence[SessionInterval]) -> list[tuple[int, int]]:
+    """Sorted, merged open intervals within ``[0, WEEK_S]``; wrapping intervals are split."""
+    return list(compile_schedule(schedule).opens)
+
+
+def closed_gaps(schedule: Sequence[SessionInterval]) -> list[Gap]:
+    """Closed periods of the week, cyclic. An empty schedule is one week-long gap."""
+    return list(compile_schedule(schedule).gaps)
 
 
 def weekend_gap(schedule: Sequence[SessionInterval]) -> Gap | None:
     """The longest closed period (earliest on ties); None for a 24/7 schedule."""
-    gaps = closed_gaps(schedule)
-    if not gaps:
-        return None
-    return max(gaps, key=lambda g: (g.length_s, -g.start_s))
+    return compile_schedule(schedule).weekend
 
 
-def _occurrences(
-    gaps: Iterable[Gap], now_ns: int, weeks: Iterable[int]
-) -> list[tuple[int, int, Gap]]:
+def _windows(
+    gaps: Sequence[Gap], now_ns: int, weeks: Iterable[int]
+) -> Iterator[tuple[int, int, Gap]]:
+    """Absolute ``(start_ns, end_ns, gap)`` for each gap in each week offset, in time order
+    (``weeks`` ascending, ``gaps`` sorted by start)."""
     ws = week_start_ns(now_ns)
-    out: list[tuple[int, int, Gap]] = []
     for k in weeks:
         base = ws + k * WEEK_NS
         for g in gaps:
-            out.append((base + g.start_s * NS_PER_S, base + g.end_s * NS_PER_S, g))
-    out.sort(key=lambda x: (x[0], x[1]))
-    return out
+            yield base + g.start_s * NS_PER_S, base + g.end_s * NS_PER_S, g
 
 
 def next_trading_day_start_ns(schedule: Sequence[SessionInterval], t_ns: int) -> int:
     """First market reopen strictly after ``t_ns`` that follows a closed period of at least
     ``MIN_DAY_BREAK_S``; the next 00:00 UTC when the schedule has no such period."""
-    gaps = [g for g in closed_gaps(schedule) if g.length_s >= MIN_DAY_BREAK_S]
-    if gaps and not (len(gaps) == 1 and gaps[0].length_s >= WEEK_S):
-        ends = [end for _, end, _ in _occurrences(gaps, t_ns, (-1, 0, 1, 2)) if end > t_ns]
-        if ends:
-            return min(ends)
+    breaks = compile_schedule(schedule).day_breaks
+    if breaks:
+        for _start, end, _g in _windows(breaks, t_ns, (-1, 0, 1, 2)):
+            if end > t_ns:
+                return end  # windows are in time order, ends ascending
     return (t_ns // NS_PER_DAY + 1) * NS_PER_DAY
 
 
@@ -158,11 +188,15 @@ def trading_day_start_ns(schedule: Sequence[SessionInterval], t_ns: int) -> int:
     ``t_ns`` that follows a closed period of at least ``MIN_DAY_BREAK_S``; 00:00 UTC of
     ``t_ns`` when the schedule has no such period. Use it for ``day_start_equity`` and
     ``closed_trades_today`` so they share the boundary that releases the daily-loss lock."""
-    gaps = [g for g in closed_gaps(schedule) if g.length_s >= MIN_DAY_BREAK_S]
-    if gaps and not (len(gaps) == 1 and gaps[0].length_s >= WEEK_S):
-        ends = [end for _, end, _ in _occurrences(gaps, t_ns, (-2, -1, 0, 1)) if end <= t_ns]
-        if ends:
-            return max(ends)
+    breaks = compile_schedule(schedule).day_breaks
+    if breaks:
+        latest: int | None = None
+        for _start, end, _g in _windows(breaks, t_ns, (-2, -1, 0, 1)):
+            if end > t_ns:
+                break
+            latest = end
+        if latest is not None:
+            return latest
     return (t_ns // NS_PER_DAY) * NS_PER_DAY
 
 
@@ -173,10 +207,13 @@ def check_daily_break(
     schedule: Sequence[SessionInterval], now_ns: int, buffer_minutes: int
 ) -> CheckResult:
     name = "daily_break"
-    if not open_intervals(schedule):
+    cs = compile_schedule(schedule)
+    if cs.never_open:
         return CheckResult(name, False, "block: empty trading schedule (market never open)")
     buf = buffer_minutes * NS_PER_MIN
-    for start, end, g in _occurrences(closed_gaps(schedule), now_ns, (-1, 0, 1)):
+    for start, end, g in _windows(cs.gaps, now_ns, (-1, 0, 1)):
+        if start - buf > now_ns:
+            break  # every later window starts later still
         if start <= now_ns < end:
             return CheckResult(name, False, f"block: market closed ({g.describe()})")
         if start - buf <= now_ns < start:
@@ -201,13 +238,13 @@ def in_break_flatten_window(
 ) -> Gap | None:
     """The closed period starting within ``buffer`` after ``now`` (flatten-before-break)."""
     buf = buffer_minutes * NS_PER_MIN
-    gaps = [
-        g for g in closed_gaps(schedule) if g.length_s < WEEK_S
-    ]  # "never open": nothing to flatten for
-    if buf <= 0 or not gaps:
+    cs = compile_schedule(schedule)
+    if buf <= 0 or cs.never_open or not cs.gaps:  # never open: nothing to flatten for
         return None
-    for start, _end, g in _occurrences(gaps, now_ns, (-1, 0, 1)):
-        if start - buf <= now_ns < start:
+    for start, _end, g in _windows(cs.gaps, now_ns, (-1, 0, 1)):
+        if start - buf > now_ns:
+            break
+        if now_ns < start:
             return g
     return None
 
@@ -216,11 +253,12 @@ def in_weekend_flatten_window(
     schedule: Sequence[SessionInterval], now_ns: int, minutes_before: int
 ) -> Gap | None:
     """The weekend gap if ``now`` is within ``minutes_before`` of its start. 0 disables."""
-    wk = weekend_gap(schedule)
-    if wk is None or minutes_before <= 0 or wk.length_s >= WEEK_S:
+    cs = compile_schedule(schedule)
+    wk = cs.weekend
+    if wk is None or minutes_before <= 0 or cs.never_open:
         return None
     win = minutes_before * NS_PER_MIN
-    for start, _end, _g in _occurrences([wk], now_ns, (-1, 0, 1)):
+    for start, _end, _g in _windows((wk,), now_ns, (-1, 0, 1)):
         if start - win <= now_ns < start:
             return wk
     return None
@@ -298,8 +336,22 @@ def check_stale(market: MarketState, now_ns: int, stale_after_seconds: Decimal) 
 
 
 def check_account_fresh(
-    account: AccountState, now_ns: int, stale_after_seconds: Decimal
+    account: AccountState,
+    now_ns: int,
+    stale_after_seconds: Decimal,
+    schedule: Sequence[SessionInterval] | None = None,
 ) -> CheckResult:
+    """Account state no older than ``stale_after_seconds`` and, when a schedule is given,
+    taken inside the current trading day. A snapshot from before the boundary still carries
+    the previous day's ``day_start_equity`` (review R-2)."""
+    if schedule is not None:
+        day0 = trading_day_start_ns(schedule, now_ns)
+        if account.ts_ns < day0:
+            return CheckResult(
+                "account_fresh",
+                False,
+                f"block: account state predates the trading day that started {fmt_ts(day0)}",
+            )
     age = now_ns - account.ts_ns
     if age > _stale_ns(stale_after_seconds):
         return CheckResult(

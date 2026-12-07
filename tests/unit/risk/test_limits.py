@@ -300,3 +300,77 @@ def test_restart_seeded_with_recent_trades_keeps_the_streak() -> None:
         account(ts_ns=t), [loss3], [], market(last_tick=tick(at=t)), t
     )
     assert ev == []
+
+
+def test_daily_lock_cancels_partially_filled_entry_but_not_a_close_in_flight() -> None:
+    """Review R-1: CLOSE ALL must include the unfilled remainder of a partial entry, and
+    must not cancel the close order of a position."""
+    from engine.contracts import OrderState, OrderType, Side
+    from tests.unit.risk.factories import working
+
+    pos = position(1)
+    hit = account("90", day_start_equity=D("125"))
+    remainder = working(6, position_id=1, state=OrderState.PARTIALLY_FILLED)
+    _, acts = engine().check_limits(hit, [], [pos], market(), NOW, working_orders=[remainder])
+    assert kinds(acts) == [
+        RiskActionKind.CANCEL_ALL,
+        RiskActionKind.CLOSE_ALL,
+        RiskActionKind.BLOCK_ENTRIES,
+    ]
+    closing = working(8, Side.SELL, position_id=1, order_type=OrderType.MARKET, price=None)
+    _, acts = engine().check_limits(hit, [], [pos], market(), NOW, working_orders=[closing])
+    assert kinds(acts) == [RiskActionKind.CLOSE_ALL, RiskActionKind.BLOCK_ENTRIES]
+
+
+def test_pre_boundary_account_does_not_relatch_the_daily_lock() -> None:
+    """Review R-2: at the reopen, a snapshot from before the trading-day boundary still has
+    the old day_start_equity; it must not lock the whole new trading day."""
+    e = engine()
+    e.check_limits(account("90", day_start_equity=D("125")), [], [], market(), NOW)
+    assert e.day_lock_until_ns == ts(2026, 12, 9, 23)
+    reopen = ts(2026, 12, 9, 23)
+    stale = account("90", day_start_equity=D("125"), ts_ns=reopen - 2 * S)
+    t = reopen + S
+    ev, acts = e.check_limits(stale, [], [], market(last_tick=tick(at=t)), t)
+    assert RiskEventKind.DAILY_LIMIT not in [x.kind for x in ev]  # only the post-break block
+    assert e.day_lock_until_ns is None
+    assert acts[-1].kind is RiskActionKind.BLOCK_ENTRIES
+    assert "account state predates the current trading day" in acts[-1].reason
+    # the same snapshot is refused by evaluate (fail closed until the portfolio rolls the day)
+    d = e.evaluate(signal(), stale, [], spec(), market(last_tick=tick(at=t)), EM_MIN, t)
+    assert d.checks["account_fresh"] is False
+    assert (
+        "block: account state predates the trading day that started Wed 2026-12-09 23:00 UTC"
+        in d.reasons
+    )
+    # a rolled day-D+1 account is approved once outside the post-break buffer
+    t2 = reopen + 15 * MIN
+    rolled = account(
+        "90", day_start_equity=D("90"), start_capital=D("125"), peak_equity=D("125"), ts_ns=t2
+    )
+    mkt = market(last_tick=tick(at=t2))
+    e.check_limits(rolled, [], [], mkt, t2)
+    assert e.evaluate(signal(), rolled, [], spec(), mkt, EM_MIN, t2).approved
+
+
+def test_real_breach_on_the_new_trading_day_still_locks() -> None:
+    e = engine()
+    t = ts(2026, 12, 10, 2)  # Thu 02:00, day started Wed 23:00
+    hit = account("70", day_start_equity=D("95"), peak_equity=D("110"), ts_ns=t)
+    ev, _ = e.check_limits(hit, [], [], market(last_tick=tick(at=t)), t)
+    assert [x.kind for x in ev] == [RiskEventKind.DAILY_LIMIT]
+    assert e.day_lock_until_ns == ts(2026, 12, 10, 23)
+
+
+def test_streak_history_is_capped_when_there_is_no_win() -> None:
+    """Review R-6: no win means no natural bound; the history keeps the newest max_len."""
+    losses = [trade("-1", NOW + i * MIN, i) for i in range(250)]
+    h = limits.merge_streak_history((), losses, max_len=100)
+    assert len(h) == 100
+    assert h[-1] == losses[-1]
+    assert limits.loss_streak(h) == 100
+    assert limits.cooldown_until_ns(h, 3, 30) == losses[-1].closed_ts_ns + 30 * MIN
+    import pytest
+
+    with pytest.raises(ValueError, match="max_len"):
+        limits.merge_streak_history((), losses, max_len=0)

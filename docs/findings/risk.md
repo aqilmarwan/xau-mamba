@@ -56,7 +56,7 @@ decision = eng.evaluate(signal, account, positions, spec, market, em_per_min_lot
 | A11 | "Weekend: close all positions before the Friday close" | The weekend is the **longest** closed period of the weekly schedule. From `friday_flatten_minutes_before_close` before it, positions are closed (CLOSE_ALL, CANCEL_ALL) and entries are blocked. `0` disables the flatten. **DECIDED: 0 = off, confirmed by the human (ADR-013).** | The rule follows the schedule, so it's DST-safe and needs no hard-coded weekday or time. |
 | A12 | "Option to close positions first" (break, news) | Break: CLOSE_ALL from N min before the break starts. News: CLOSE_ALL for the whole ±N window. Both are off by default (`flatten_before_*: false`), as in risk.yaml. | Being flat for the whole news window is stricter than "just before the event". |
 | A13 | News `impact` | Events of **every** impact (high and medium) cause a blackout. Windows are inclusive `[t−N, t+N]`. Overlapping windows merge naturally. | Stricter. |
-| A14 | Stale data | Blocked if `market.stale`, if there's no tick yet, or if the last tick's `recv_ts_ns` is older than `stale_after_seconds`. **Added:** the account state must also be no older than `stale_after_seconds` (check `account_fresh`). | Sizing from an old equity figure could oversize right after a loss. **[lead]:** the portfolio must refresh `AccountState.ts_ns` at least this often while the engine is running. |
+| A14 | Stale data | Blocked if `market.stale`, if there's no tick yet, or if the last tick's `recv_ts_ns` is older than `stale_after_seconds`. **Added:** the account state must also be no older than `stale_after_seconds` (check `account_fresh`). | Sizing from an old equity figure could oversize right after a loss. **[lead]:** the portfolio must refresh `AccountState.ts_ns` at least this often while the engine is running. Since review R-2, a snapshot taken before the current trading-day start also fails `account_fresh`, and it never latches a new daily lock: it still carries the previous day's `day_start_equity`. |
 | A15 | Unprotected positions (`Position.sl` or `tp` is None) | Treated as critical. An `UNPROTECTED_POSITION` event, a `CLOSE_POSITION` action for that position (repeated until it is gone) and a block on all entries. | As directed by the lead (ADR-009 context). |
 | A16 | Margin guard | `< 100%` (strict): block and `MARGIN_WARN`. `< 70%` (strict): `MARGIN_CLOSE` plus `CLOSE_POSITION` for the worst position (lowest unrealised P&L; ties go to the larger volume, then the lower id). One position per evaluation, and the next worst follows on the next call if the level is still low. If the level is < 70% but no positions are reported, CLOSE_ALL. `margin_level_pct = None` means no margin in use, so the guard is OK. | As specified, plus a safe fallback. |
 | A17 | Sharpe statistic (§5.5) | Per trade and **non-annualised**: `mean(r)/stdev(r)` (sample sd) over the last `window_trades` trades, with `r = pnl_net / (lots × entry)` (net P&L per notional; the contract size cancels out). Undefined Sharpe (n < 2 or zero dispersion) means disabled. Trades with no `strategy_id` are ignored. Only the top-ranked enabled strategy may execute (`may_execute`, `route`). | **[lead / quant-research]:** `sharpe_threshold: 1.0` is a placeholder. On a per-trade basis 1.0 is extremely strict (mean = sd), so it effectively keeps everything in shadow mode, which is fail-closed. Quant must report Sharpe on the **same** basis (T1.13), or we agree on an annualisation, before the human sets the threshold. Sent to quant-research on 2026-12-07: import `per_trade_return` and `rolling_sharpe` so the numbers are identical. Per-notional (not per-equity) was chosen because `ClosedTrade` has no equity-before field, and because when the 20% max-loss rule binds, size scales with equity divided by SL distance, so pnl/equity would partly measure the SL choice rather than the strategy. |
@@ -98,3 +98,256 @@ Every BRIEF §5 rule is mapped to named tests in `tests/unit/risk/test_brief_cov
   - an enabled gate implies ≥ min_trades and Sharpe ≥ threshold
   - The realistic generator gets ~40% approvals, so the invariants are exercised and not vacuous.
 - Purity: `test_no_clock_reads_and_no_io` replaces `time.*` and `open` with functions that raise. `test_same_inputs_same_decisions` replays a 30-step script on two engines and gets identical output.
+
+## 5. main.py wiring (T2.4 proposal for the lead)
+
+This is a sketch, not drop-in code. Names marked *(T2.x)* are interfaces the Wave 2 owners are still building, so adjust them to the real ones. Everything from `engine.risk`, `engine.gate`, `engine.storage`, `engine.transport` and `engine.portfolio.baseline` exists today.
+
+### 5.0 Principles
+
+1. **One task owns the risk engine.** `DefaultRiskEngine` is stateful and not re-entrant, so ticks, account updates, position snapshots, closed trades, signals and a 1 s timer all go through one `RiskLoop` task that processes them in order. This makes "check_limits immediately before evaluate" (ADR-011) a plain sequential call, and keeps decisions replayable.
+2. **The clock is read in main only:** `now_ns = clock_ns()`, injectable for replay. The engine never reads it.
+3. **A 1 s timer drives `check_limits` even with no ticks.** Without it, stale data, disconnect alerts and the pre-weekend flatten would never fire while the market is quiet or the link is down.
+4. **Fail closed when an input is unknown.** No tick means a stale market. No margin quote means `expected_margin_per_min_lot = 0`, which the engine skips with a reason. Not reconciled means `connected = False`.
+
+### 5.1 (a) Startup sequence
+
+```python
+risk_cfg = app.risk                                   # load_config(): risk.yaml, frozen
+news = app.news
+
+db = await Database.open(app.engine.storage.sqlite_path)
+gateway = OpenApiGateway(..., account_refresh_s=1.0)  # see 5.6 item 1
+await gateway.connect()
+spec = await gateway.symbol_spec(app.engine.symbol)
+
+# Kill flag: either source wins (BRIEF §5.2: restart needs a manual reset).
+flag = risk_cfg.kill_switch.flag_file                 # state/KILLED
+ks = await db.get_kill_state()
+killed = flag.exists() or (ks is not None and ks.killed)
+kill_reason = (ks.reason if ks and ks.killed else None) or ("flag file present" if flag.exists() else None)
+
+# Loss streak across restarts (findings A6): the trades since the latest win.
+recent = await db.closed_trades_since_last_win(limit=1000)   # NEW storage query, 5.6 item 2
+
+risk = DefaultRiskEngine(risk_cfg, news, spec, killed=killed, kill_reason=kill_reason,
+                         recent_closed_trades=recent)
+
+gate = SharpeGateImpl(risk_cfg.gate, strategy_ids=enabled_strategy_ids)
+gate.seed(await db.closed_trades(from_ts_ns=now - 30 * DAY_NS))  # oldest first; window keeps the last 100
+
+# Today's trades for check_limits: the same boundary as day_start_equity and the daily lock.
+day0 = trading_day_start_ns(spec.schedule, now)
+trades_today = await db.closed_trades(from_ts_ns=day0)
+
+positions, working = await gateway.reconcile()        # broker is the truth
+reconciled = True                                      # only now; see 5.5
+
+# Pre-flight (BRIEF §11), risk part: refuse to START THE STRATEGY LOOP (risk loop still runs) if
+#   killed; spec.schedule empty; unprotected positions after reconcile; no ExpectedMargin;
+#   account state older than stale_after_seconds. Print risk.yaml values and the env loudly.
+```
+
+`closed_trades_since_last_win` needs a new storage method (dashboard-owned). Proposed SQL, which uses the existing `closed_ts_ns` index and only reads `pnl_net` for its sign:
+
+```sql
+SELECT payload FROM (
+  SELECT closed_ts_ns, payload FROM closed_trades
+  WHERE closed_ts_ns >= COALESCE(
+      (SELECT MAX(closed_ts_ns) FROM closed_trades WHERE CAST(pnl_net AS REAL) > 0), 0)
+  ORDER BY closed_ts_ns DESC LIMIT :limit)
+ORDER BY closed_ts_ns;
+```
+
+- It is bounded by the current losing streak, and a long streak hits the cooldown and kill limits anyway. No "days back" setting is needed.
+- **Don't use `closed_trades(from, to, limit)` for this.** It returns the *oldest* `limit` rows, so the newest trades would be cut first.
+- Storage caveat: `closed_trades.position_id` is the PRIMARY KEY, so two partial closes of one position would overwrite each other. The risk engine de-duplicates by `(position_id, closed_ts_ns)`, so it isn't affected, but the dashboard owner should know.
+
+### 5.2 (b) The risk loop
+
+```python
+class RiskLoop:                     # the ONLY caller of risk.evaluate / risk.check_limits
+    async def run(self) -> None:
+        with bus.subscribe(Topic.TICK, Topic.ACCOUNT, Topic.POSITIONS, Topic.TRADE_CLOSED,
+                           Topic.SIGNAL, Topic.CONNECTION) as sub:   # lossless (mixed topics)
+            timer = periodic(1.0)                                    # merged into the same queue
+            async for topic, payload in merge(sub, timer):
+                now = clock_ns()
+                match topic:
+                    case Topic.TICK:         self.last_tick = payload
+                    case Topic.ACCOUNT:      self.account = payload
+                    case Topic.POSITIONS:    self.positions = payload.positions
+                                             self.working = payload.working_orders
+                    case Topic.TRADE_CLOSED: self.on_trade_closed(payload)
+                    case Topic.CONNECTION:   self.on_connection(payload)       # 5.5
+                    case Topic.SIGNAL:       await self.on_signal(payload, now); continue
+                    case "timer":            pass
+                self.run_limits(now)
+
+    def market(self, now: int) -> MarketState:
+        t = self.last_tick
+        stale = t is None or now - t.recv_ts_ns > self.stale_after_ns
+        return MarketState(last_tick=t, spread=t.spread if t else Decimal(0),
+                           stale=stale, connected=self.connected_and_reconciled)
+
+    def run_limits(self, now: int) -> None:
+        day0 = trading_day_start_ns(self.spec.schedule, now)
+        self.trades_today = [t for t in self.trades_today if t.closed_ts_ns >= day0]
+        events, actions = risk.check_limits(
+            self.account, self.trades_today, self.positions, self.market(now), now,
+            working_orders=self.working_with_in_flight())
+        for e in events:  bus.publish(Topic.RISK_EVENT, e)   # recorder -> db.add_risk_event
+        for a in actions: bus.publish(Topic.RISK_ACTION, a)
+        self.executor.apply(actions, self.positions, self.working)          # 5.3
+
+    def on_trade_closed(self, t: ClosedTrade) -> None:
+        self.trades_today.append(t)        # check_limits merges it into the streak memory
+        gate.update(t)
+        for sid in gate_ids: bus.publish(Topic.GATE, gate.status(sid, clock_ns()))
+
+    async def on_signal(self, sig: Signal, now: int) -> None:
+        if gate.route(sig.strategy_id) is not SignalRoute.EXECUTE:
+            log.info("shadow signal %s", sig)     # SHADOW/DROP: never call risk.evaluate here,
+            return                                # every approval counts toward the throttle
+        self.run_limits(now)                      # ADR-011: immediately before evaluate
+        d = risk.evaluate(sig, self.account, self.positions, self.spec, self.market(now),
+                          self.em_per_min_lot(sig), now,
+                          working_orders=self.working_with_in_flight())
+        bus.publish(Topic.RISK_DECISION, d)
+        if not d.approved:
+            return
+        intent = OrderIntent(client_order_id=uuid4(), signal=sig, side=sig.side,
+                             order_type=sig.order_type, lots=d.lots, limit_price=sig.limit_price,
+                             sl=d.sl, tp=d.tp, ttl_ms=sig.ttl_ms, label=make_label(sig))
+        bus.publish(Topic.ORDER_INTENT, intent)
+        order_manager.submit(intent)              # (T2.1) enqueue only, no await on the broker here
+```
+
+**In-flight entries.** Between approval and the broker's working order showing up in a `positions` snapshot, the engine can't see the new order. A second signal in that window would size tranche 1 again. `working_with_in_flight()` closes that gap by adding a placeholder for every intent the order manager has sent but the broker hasn't yet reported:
+
+```python
+def working_with_in_flight(self) -> list[WorkingOrder]:
+    out = list(self.working)
+    seen_ids = {w.client_order_id for w in out}                    # broker already reports it
+    seen_labels = {p.label for p in self.positions}                # filled (ADR-014 label)
+    for i in order_manager.in_flight_entries():          # (T2.1) SENT, not yet ACCEPTED/FILLED
+        if i.client_order_id not in seen_ids and i.label not in seen_labels:
+            out.append(WorkingOrder(broker_order_id=0, client_order_id=i.client_order_id,
+                                    position_id=None, side=i.side, order_type=i.order_type,
+                                    lots=i.lots, price=i.limit_price, sl=i.sl, tp=i.tp,
+                                    state=OrderState.SENT, ts_ns=now))
+    return out
+```
+
+The engine's existing `no_working_entry` and `same_direction` checks then block correctly, and the block is recorded in `RiskDecision.checks`. `broker_order_id=0` marks it as a placeholder; the risk engine never uses that id. (The two `seen` tests must match however T2.1 maps an intent to its broker order and position.)
+
+**`expected_margin_per_min_lot`** (BRIEF §6.2, precomputed off the hot path):
+- A background task calls `gateway.expected_margin(spec.symbol_id, spec.min_lots)` every 5 s, on spec reload, and on every reconnect. It stores `(em, price_at_fetch, ts)`.
+- At evaluate time, use `em × max(1, entry / price_at_fetch)`. Margin grows linearly with price, so this never under-estimates after a rally.
+- If nothing has been fetched yet, or the value is older than 60 s, pass `Decimal(0)`. The engine then skips with "invalid expected margin" (fail closed).
+
+### 5.3 (c) Action executor (level-triggered → idempotent)
+
+The same action can arrive every second. The executor turns each one into **at most one outstanding broker request per target**. It only issues the request again once the broker's truth (a fresh, reconciled snapshot) shows the target still exists **and** the previous request has resolved. This follows BRIEF §6.1: never resend after a timeout without reconciling.
+
+```python
+class ActionExecutor:
+    pending_close: dict[int, Pending]     # position_id -> request in flight
+    pending_cancel: dict[int, Pending]    # broker_order_id -> request in flight
+
+    def apply(self, actions, positions, working) -> None:
+        open_ids = {p.position_id for p in positions}
+        live_orders = {w.broker_order_id for w in working_entry_orders(working, positions)}  # R-1
+        self.pending_close = {k: v for k, v in self.pending_close.items() if k in open_ids}  # done
+        self.pending_cancel = {k: v for k, v in self.pending_cancel.items() if k in live_orders}
+        for a in actions:
+            match a.kind:
+                case RiskActionKind.KILL:
+                    kill_switch.trigger(a.reason)             # (T2.3) latched: no-op if already running/killed
+                case RiskActionKind.CANCEL_ALL:
+                    for oid in live_orders:  self.cancel_once(oid)
+                    order_manager.cancel_in_flight_entries()  # (T2.1) not yet at the broker: drop/cancel on ack
+                case RiskActionKind.CLOSE_ALL:
+                    for pid in open_ids:     self.close_once(pid)
+                case RiskActionKind.CLOSE_POSITION:
+                    if a.position_id in open_ids: self.close_once(a.position_id)
+                case RiskActionKind.BLOCK_ENTRIES:
+                    pass   # advisory: evaluate already refuses; dashboard reads risk.action
+
+    def close_once(self, pid: int) -> None:
+        p = self.pending_close.get(pid)
+        if p is None or p.resolved_and_reconciled_since():   # ack lost / rejected AND a newer
+            self.pending_close[pid] = spawn(gateway.close_position(pid))   # reconcile still shows it
+```
+
+| Action | Executor | Idempotency key | Done when |
+|---|---|---|---|
+| `KILL` | `kill_switch.trigger(reason)` *(T2.3)*: persist flag + `db.set_kill_state`, cancel all, close all at market, stop the strategy loop, alert | the kill latch (switch already active) | flag persisted; positions and orders gone after reconcile |
+| `CANCEL_ALL` | `gateway.cancel(oid)` for each working entry order, and cancel in-flight intents | `broker_order_id` (plus the in-flight `client_order_id`) | the order is absent from the reconciled snapshot |
+| `CLOSE_ALL` | `gateway.close_position(pid)` for each open position (market) | `position_id` | the position is absent from the snapshot |
+| `CLOSE_POSITION` | `gateway.close_position(pid)` | `position_id` (shared with CLOSE_ALL) | the position is absent |
+| `BLOCK_ENTRIES` | nothing (advisory). Log only when the reason text changes | - | - |
+
+- **External kill triggers** (dashboard `POST /kill`, CLI, a flag file appearing) call `risk.kill(reason)` first and then `kill_switch.trigger(reason)`. The engine then returns `KILL` on every later `check_limits` call, so a half-finished kill is retried by the same executor.
+- The flag file is watched by the 1 s timer.
+- No reset endpoint (CONTRACTS §7).
+
+### 5.4 (d) Spec reload and DST
+
+```python
+async def on_reconnected_and_reconciled():           # also once per trading day at day start
+    spec = await gateway.symbol_spec(symbol)         # transport re-derives the UTC schedule (DST)
+    if spec != risk.spec:
+        risk.update_spec(spec)                       # check_limits uses it from the next call
+        loop.spec = spec                             # the same object goes to evaluate(spec=...)
+        margin_cache.invalidate()                    # leverage tiers / min lot may have changed
+```
+
+- The risk engine is correct for **any** schedule it is given, so DST safety depends only on the transport re-deriving it.
+- Broker DST switches happen over a weekend, so a refresh at the Sunday reopen (and on every reconnect) is enough. Refreshing at every trading-day start is a cheap extra safety net.
+- `evaluate` also stores the spec it receives, but `check_limits` (weekend flatten, daily lock) needs `update_spec` while no signals arrive.
+
+### 5.5 (e) `MarketState.connected`
+
+`connected` must be **True only when both hold**: the Open API link is `CONNECTED` **and** reconciliation has completed since that connection, with its result applied to `positions`/`working`.
+
+```python
+def on_connection(self, cs: ConnectionStatus) -> None:     # Topic.CONNECTION (link=openapi)
+    if cs.state is not ConnectionState.CONNECTED:
+        self.reconciled = False                            # any drop invalidates it
+    self.link_up = cs.state is ConnectionState.CONNECTED
+
+# portfolio (T2.2), after every (re)connect:
+positions, working = await gateway.reconcile(); apply(...); publish POSITIONS
+loop.reconciled = True                                     # set via an event, inside the loop task
+connected_and_reconciled = loop.link_up and loop.reconciled and not portfolio.mismatch_open
+```
+
+- Keep it False while a `RECONCILE_MISMATCH` is unresolved (conservative).
+- A FIX QUOTE link, if adopted, feeds prices only. It must **not** set `connected`, because orders and reconciliation go over the Open API.
+- Stale prices are tracked separately, through `MarketState.stale` and the tick age.
+
+### 5.6 Requests to other owners that this wiring depends on
+
+1. **broker-connectivity (gateway / T2.2): refresh `AccountState` every ≤ 1 s even when flat.**
+   - Today `_periodic_account` skips the refresh with no open positions.
+   - While flat, `AccountState.ts_ns` would then age past 5 s, and `evaluate` would refuse every first entry on `account_fresh`.
+   - Cost: about 3 requests/s, well under the 50/s limit.
+   - Do **not** re-stamp `ts_ns` without a broker read: that would defeat the check.
+2. **dashboard (storage):** add `closed_trades_since_last_win(limit)` with the SQL in 5.1.
+3. **broker-connectivity (T2.1):** the order manager must expose `in_flight_entries()` and `cancel_in_flight_entries()` for 5.2 and 5.3. It also needs a mapping from an intent to its broker order/position, by `client_order_id` and by `label`.
+4. **broker-connectivity (T2.3):** `kill_switch.trigger()` must be idempotent and latched, persist both `state/KILLED` and `kill_state`, and be callable from the risk loop without blocking it (spawn a task).
+5. **lead:** every engine call runs inside the single risk-loop task. The API server's kill endpoint should send a message to that task, not call `risk.kill` from another task.
+
+## 6. T2.10 risk review (qa-verifier): responses
+
+The full table is in `docs/reviews/risk_review.md` (Response column).
+
+- **R-1, fixed:** working entry orders are now side-aware (see `checks.working_entry_orders`).
+  - The unfilled remainder of a partially filled entry, which the Open API links to its position, blocks adds, and `CANCEL_ALL` cancels it.
+  - An opposite-side linked order is a close in flight and is never cancelled.
+- **R-2, fixed:** an account snapshot taken before the current trading-day start can't latch a new daily lock, and it fails `account_fresh`.
+- **R-6, fixed:** the streak history is capped at `max(consecutive_losses, 100)` trades.
+- **R-3, accepted:** holidays and early closes wait on a contract field (lead). The plan is in the review.
+- **R-5, accepted:** the dynamic-leverage aggregation rule waits on demo evidence (broker-connectivity).
+- **R-4:** belongs to the lead and quant-research. The gate already provides `seed()`.

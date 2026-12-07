@@ -257,18 +257,38 @@ def check_positions_protected(positions: Sequence[Position]) -> CheckResult:
     return CheckResult("positions_protected", True, "all open positions have SL and TP")
 
 
-def working_entry_orders(orders: Sequence[WorkingOrder]) -> list[WorkingOrder]:
-    """Non-terminal broker orders that would open a new position."""
-    return [
-        o
-        for o in orders
-        if o.position_id is None and not o.state.terminal and o.state is not OrderState.FILLED
-    ]
+def working_entry_orders(
+    orders: Sequence[WorkingOrder], positions: Sequence[Position] = ()
+) -> list[WorkingOrder]:
+    """Non-terminal broker orders that open or add exposure (review R-1).
+
+    * No position link: an entry.
+    * Linked to a position on the **same side**: an entry. Under the Open API the unfilled
+      remainder of a partially filled entry is linked to the position it opened.
+    * Linked to a position that is not in ``positions``: counted as an entry (unknown,
+      conservative).
+    * Linked to a position on the **opposite side**: it reduces exposure (a close in flight
+      or a protective order), so it is not an entry. ``CANCEL_ALL`` therefore never cancels
+      a requested close.
+    """
+    side_of = {p.position_id: p.side for p in positions}
+    out: list[WorkingOrder] = []
+    for o in orders:
+        if o.state.terminal or o.state is OrderState.FILLED:
+            continue
+        if o.position_id is not None:
+            pos_side = side_of.get(o.position_id)
+            if pos_side is not None and pos_side is not o.side:
+                continue
+        out.append(o)
+    return out
 
 
-def check_no_working_entries(orders: Sequence[WorkingOrder]) -> CheckResult:
+def check_no_working_entries(
+    orders: Sequence[WorkingOrder], positions: Sequence[Position] = ()
+) -> CheckResult:
     """An unfilled entry is not 'in profit with SL at breakeven', so it blocks any add."""
-    pending = working_entry_orders(orders)
+    pending = working_entry_orders(orders, positions)
     if pending:
         ids = ", ".join(str(o.broker_order_id) for o in pending)
         return CheckResult("no_working_entry", False, f"block: entry order(s) {ids} still working")
@@ -280,7 +300,7 @@ def check_same_direction(
 ) -> CheckResult:
     opposite = [p.position_id for p in positions if p.side is not side]
     opposite_orders = [
-        o.broker_order_id for o in working_entry_orders(orders) if o.side is not side
+        o.broker_order_id for o in working_entry_orders(orders, positions) if o.side is not side
     ]
     if opposite or opposite_orders:
         what = []

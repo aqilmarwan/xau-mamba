@@ -2,14 +2,13 @@
 
 Each test is ``xfail(strict=True)`` with the finding id and owner until the owner fixes it;
 the marker is then removed (a fix makes the test XPASS, which fails ``make verify`` until the
-marker goes, so the review stays in sync with the code).
+marker goes, so the review stays in sync with the code). R-1 and R-2 are FIXED: the tests now
+guard against regressions.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
-
-import pytest
 
 from engine.config import load_risk
 from engine.contracts import OrderState, OrderType, Position, RiskActionKind, Side, WorkingOrder
@@ -52,7 +51,6 @@ def _add_case() -> tuple[Case, Position]:
     return Case(base.spec, base.em, acct, [pos], base.market, base.signal), pos
 
 
-@pytest.mark.xfail(strict=True, reason="R-1 (risk-engine): partially filled entry not working")
 def test_r1_partially_filled_entry_order_blocks_adds() -> None:
     """ADR-011 'a working entry order blocks adds'; BRIEF §5.1 total margin <= budget.
     Open API links a partially filled order to its position (positionId), so the
@@ -106,7 +104,6 @@ def _partial_entry(pos: Position) -> WorkingOrder:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="R-1 (risk-engine): partial remainder not cancelled")
 def test_r1_daily_lock_cancels_a_partially_filled_entry() -> None:
     """BRIEF §5.2 daily limit: close EVERYTHING. The unfilled remainder of a partially
     filled entry must be cancelled too, or it can still fill during the lock (ADR-011:
@@ -130,7 +127,6 @@ REOPEN = NOW + 11 * HOUR_NS  # Wed 23:00, trading day D+1 starts
 PROBE = REOPEN + 15 * MINUTE_NS  # Wed 23:15, past the 10-min post-break buffer
 
 
-@pytest.mark.xfail(strict=True, reason="R-2 (risk-engine): stale pre-boundary account re-locks")
 def test_r2_daily_lock_is_not_relatched_by_a_pre_boundary_account() -> None:
     """BRIEF §5.2: after the daily limit, no entries until the NEXT trading day. At the
     reopen, the first check_limits can still see an AccountState from before the boundary
