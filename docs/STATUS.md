@@ -18,26 +18,23 @@ Each agent edits **only its own section**. Format: `STATE: task`, then bullet no
 ## Wave 1: DONE 2026-12-07 (exit met: every T1 task complete; HEAD a9113d7 passes `make verify` in a clean worktree: 729 py + 62 dashboard tests)
 Commits: risk 5d7356d/d5991b9/a9113d7 · broker 90a9b49 · dashboard e62e288 · qa e2d6128 · quant 7367bbe · contracts ADR-011/012/014.
 
-## Wave 2 task board (lead maintains; owners self-claim unblocked tasks in their lane)
+## Wave 2: DONE 2026-12-07 (exit met: 21-scenario fault suite passes end to end on the fake broker; no CRITICAL or HIGH open in docs/reviews/*, only R-5 LOW (demo evidence); HEAD 9af7d0d passes `make verify` in a clean worktree: 916 py + 85 dashboard tests)
+Commits: T2.1-T2.3 broker 5f8a0a7/a5ec54c · T2.4 lead main.py · T2.5/T2.6 quant c99ea27/9af7d0d · T2.7/T2.8 dashboard · T2.9-T2.11 qa 87bd78e · ADR-015..018.
+Human-gated proposals waiting (docs/findings/quant.md, SYNTHETIC): sharpe_threshold 0.25, min_trades 50, max_spread interim 0.20; sizing at USD 125 (full margin P(kill)=1.00).
+
+## Wave 3 task board (demo forward test)
 
 | Task | Owner | Depends on | State |
 |---|---|---|---|
-| T2.1 order manager over the Open API (ADR-009): state machine, TTL (broker expiry + local backstop), idempotent client_order_id, NEVER resend without reconcile (ConnectionLost/RequestTimeout = outcome unknown), partial fills, attribution by Position.label after a disconnect | broker-connectivity | - | OPEN |
-| T2.2 portfolio + reconciliation on startup and every reconnect (RECONCILE_MISMATCH on drift), equity/margin/day_start via trading_day_start_ns, publishes `positions`, `account`, `trade.closed` | broker-connectivity | - | OPEN |
-| T2.3 kill switch (<2 s measured, persistent flag, CLI-only reset) + macOS notifications + latency recorder | broker-connectivity | T2.1 | BLOCKED |
-| T2.4 engine/main.py wiring: ticks → strategy → Sharpe gate → risk.evaluate → orders; check_limits on every account/positions/tick update; actions → executors (idempotent); recent_closed_trades from storage at startup; pre-flight (BRIEF §11) | lead (+ risk-engine proposes) | T2.1, T2.2 | BLOCKED |
-| T2.5 momentum_v1 (params in config) | quant-research | - | OPEN |
-| T2.6 walk-forward + sensitivity → docs/findings/quant.md PROPOSALS for sharpe_threshold, min_trades, max_spread (human-gated). Synthetic data until real ticks exist; mark every number's data source | quant-research | T2.5 | BLOCKED |
-| T2.7 backtest page + backtest-vs-live comparison | dashboard | - | OPEN |
-| T2.8 wire the API to the real bus (mock kept for tests only) | dashboard | T2.4 | BLOCKED |
-| T2.9 fault-injection E2E suite on the fake broker: disconnect mid-order (no duplicate), stale data, daily limit, kill switch <2 s and survives restart, clock skew, rate-limit pressure, restart mid-loss-streak | qa-verifier | T2.1-T2.4 | BLOCKED (write tests first, xfail strict) |
-| T2.10 docs/reviews/risk_review.md | qa-verifier | - | OPEN |
-| T2.11 docs/reviews/execution_review.md | qa-verifier | T2.1, T2.2 | BLOCKED |
+| T3.1 docs/RUNBOOK.md: start/stop, preflight, kill and reset, reconnect, incident steps, log and DB locations | qa-verifier | - | OPEN |
+| T3.2 engine on demo, 30+ min smoke session (preflight, ticks, gate status, account freshness, kill drill) | lead | human: Open API app active (trading scope), `.env.demo` CTRADER_ENV=demo + CTRADER_ACCOUNT_ID=ctidTraderAccountId, chmod 600 | BLOCKED (human) |
+| T3.3 weekly live-vs-backtest report (script + doc), rerun T2.6 on recorded ticks once available | quant-research | recorded ticks (T3.2) for real numbers; build on fixtures now | OPEN |
+| T3.4 docs/GO_LIVE_CHECKLIST.md (demo-evidence items PENDING until T3.2+) | qa-verifier | T3.1 | OPEN |
 
-Wave 2 exit: full E2E run on the fake broker passes, no open CRITICAL review findings, `make verify` green. Owners fix the issues in reviews; qa-verifier re-verifies.
+Wave 3 exit: >= 2-4 weeks on demo; checklist filled in -> **human decides on live**.
 
 ## lead
-IN PROGRESS: Wave 2 (Wave 1 exit met 2026-12-07)
+IN PROGRESS: Wave 3 opened 2026-12-07 (Wave 2 exit met at 9af7d0d). T3.2 BLOCKED on the human (Open API activation, `.env.demo`).
 - CONTRACTS FROZEN (ADR-010). `make verify` green. `docs/findings/connectivity.md` committed (af83e69).
 - Route decided by the human: Open API execution (ADR-009). FIX for QUOTE prices only, if measured better.
 - Human blockers (don't block Wave 1): Open API app activation (trading scope); `.env.demo` needs CTRADER_ENV=demo restored and CTRADER_ACCOUNT_ID fixed; FIX_* keys optional.
