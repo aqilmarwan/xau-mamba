@@ -351,6 +351,7 @@ class Engine:
             msg = "no tick received since start; strategy loop not armed"
             self.preflight_errors.append(msg)
             log.error("pre-flight: %s", msg)
+            self._event(RiskEventKind.STALE_DATA, Severity.CRITICAL, msg)
             self.notifier.notify(msg, critical=True)
 
     # ------------------------------------------------------------------ inputs
@@ -542,6 +543,11 @@ class Engine:
             working_orders=self._working(now),
         )
         for e in events:
+            if e.kind is RiskEventKind.STALE_DATA and not self._first_tick_seen:
+                # Startup, no price yet: entries are blocked regardless (market.stale), and
+                # _first_tick_watchdog raises the alert if prices never arrive. Avoids an
+                # alert on every start that would teach the human to ignore it (qa LOW).
+                continue
             self.bus.publish(Topic.RISK_EVENT, e)
         keys = frozenset((a.kind.value, a.position_id, a.reason) for a in actions)
         if keys != self._last_actions:  # publish on change; execute every time
