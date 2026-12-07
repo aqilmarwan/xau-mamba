@@ -44,7 +44,35 @@ IN PROGRESS: Wave 2 (Wave 1 exit met 2026-12-07)
 - Wave 1 started: all five teammates active; reviewing and committing per task.
 
 ## broker-connectivity
-IDLE: T1.1, T1.2, T1.3 and the ADR-014 follow-ups (min_commission_per_side, Position.label) are DONE and committed (90a9b49). Waiting for Wave 2 (T2.1 order manager, T2.2 portfolio + reconcile, T2.3 kill switch).
+IN REVIEW: T2.1-T2.3 committed (5f8a0a7). Follow-ups done and awaiting the lead's commit:
+  - ADR-017 deals_since, with outage-only trades resolved from deals (X-1);
+  - X-2 TaskSet; X-3 re-flatten while killed; X-5 exact costs from deals plus a per-deal minimum-commission estimate;
+  - ADR-016 holidays;
+  - load-proof tests (condition waits only, timeouts widened).
+- **T2.1** `engine/orders/{state,manager}.py`:
+  - Monotonic state machine (never moves backwards on duplicate or re-ordered reports).
+  - Idempotent client_order_id and Signal: never resent.
+  - OUTCOME_UNKNOWN blocks all submits until a reconcile resolves the order by clientOrderId or by label (ADR-014). An order is declared LOST only after 2 traceless reconciles.
+  - TTL backstop cancel; positions without SL/TP are repaired from the intent or closed.
+  - Idempotent RiskAction executor; `make_label`.
+- **T2.2** `engine/portfolio/{portfolio,session}.py`:
+  - Drift raises RECONCILE_MISMATCH: an unknown position is CRITICAL; a vanished position is WARN after a grace period.
+  - UNPROTECTED_POSITION; ClosedTrade on `trade.closed`, with costs estimated from the spec.
+  - Baselines are applied here (the gateway no longer owns them).
+  - BrokerSession handles connect, reconcile, the event pump and reconnects for both the fake and the real gateway. `ready` = connected AND reconciled.
+- **T2.3** `engine/ops/{kill_switch,alerts,latency,runlock}.py`:
+  - Kill writes the flag file first, then blocks and stops trading, then loops reconcile -> cancel/close until flat. Concurrent triggers share one kill. Triggers: RiskAction(KILL) via the order manager or the bus (dashboard), the CLI, or the flag file.
+  - CLI-only reset, refused while the engine holds `state/engine.lock`.
+  - **Measured kill_to_flat on the fake broker (3 positions + 2 working orders): p50 11.5 ms, max 12 ms over 20 runs; test-asserted < 2 s.**
+  - Notifier (osascript, non-blocking, deduped) + AlertRouter; LatencyRecorder.
+- Lead/risk integration follow-ups (done, tested):
+  - The kill trigger is latched: the first call blocks orders synchronously and runs a single flatten; every caller gets the same KillResult.
+  - `MarketDataService` owns tick -> bus `tick`/`bar` + recorder, with lossless `on_tick`/`on_bar` listeners.
+  - BrokerSession refreshes the account every 1 s even while flat; the gateway's periodic loop is removed.
+  - `om.in_flight_entries()` and `om.cancel_in_flight_entries()`.
+  - The kill is never reported flat while an entry is unacknowledged.
+- Bug found and fixed by a mutation-checked test: a trade that opened and closed between two snapshots produced no ClosedTrade.
+
 - **T1.1 transport** (`engine/transport/`):
   - `proto/`: Spotware protos vendored at commit a9676f2 ("100 Release", MIT), with sha256s in `VENDOR.json`. Generated `*_pb2.py/.pyi` come from `scripts/gen_openapi_proto.py generate|check|fetch` (protoc via `uv run --with grpcio-tools==1.86.0`; not a project dependency).
   - `framing.py`: big-endian length prefix, 32 MiB frame cap, unknown payloadTypes surfaced rather than treated as fatal.
@@ -67,8 +95,9 @@ IDLE: T1.1, T1.2, T1.3 and the ADR-014 follow-ups (min_commission_per_side, Posi
 - Blockers (human): Open API app activation with a trading scope; `.env.demo` must have CTRADER_ENV restored. No unit test depends on either.
 
 ## risk-engine
-DONE: T1.4-T1.9 (committed 5d7356d, d5991b9). Idle; waiting for qa-verifier findings.
-- Entry point: `engine.risk.DefaultRiskEngine(config, news, spec=None, *, killed=False, kill_reason=None)` (RiskEngine protocol incl. ADR-011 `working_orders`). Gate: `engine.gate.SharpeGateImpl(gate_cfg)` (SharpeGate protocol).
+IDLE: main.py risk-wiring review sent to the lead (1 HIGH, 1 MEDIUM, 2 LOW; findings §8). Uncommitted: the ADR-015/016 work and the check_limits freshness-on-completion fix (M-1, with test).
+Wave 1 DONE: T1.4-T1.9 plus follow-ups (committed 5d7356d, d5991b9, a9113d7).
+- Entry point: `engine.risk.DefaultRiskEngine(config, news, spec=None, *, killed=False, kill_reason=None, recent_closed_trades=())` (RiskEngine protocol incl. ADR-011 `working_orders`). Gate: `engine.gate.SharpeGateImpl(gate_cfg)` (SharpeGate protocol).
 - Since the commit:
   - `engine/gate/sharpe_gate.py`, with `tests/unit/gate/test_sharpe_gate.py`
   - spec optional, failing closed until known (`build_risk_engine` factory removed per lead: not in CONTRACTS)
@@ -82,7 +111,7 @@ DONE: T1.4-T1.9 (committed 5d7356d, d5991b9). Idle; waiting for qa-verifier find
 - Decided (ADR-013): A3 (kill triggers = the kill-rule rows plus manual) and A11 (friday_flatten 0 = off). Still open [human]: placeholder sharpe_threshold/max_spread.
 
 ## quant-research
-DONE: T1.10-T1.14 (Wave 1 lane complete). Findings: `docs/findings/quant.md`.
+IN PROGRESS: T2.5 momentum_v1, then T2.6 walk-forward + sensitivity. (Wave 1 T1.10-T1.14 DONE, committed 7367bbe; details below.)
 - T1.10: `engine/strategies/base.py` (`BaseStrategy`, `LookAheadError`, `build_signal`) and `backtest/synthetic.py` (SYNTHETIC regime-switching ticks with daily-break and news spread widening).
 - T1.11/T1.14: `backtest/engine.py` + `broker_sim.py` now drive the real `engine.risk.DefaultRiskEngine` per ADR-011:
   - `check_limits` on every tick, so it also precedes any `evaluate`
@@ -118,9 +147,16 @@ DONE: T1.15 storage, T1.16 API + mock_source, T1.17 live page (Wave 1)
 - Open items for the lead: (1) `websockets` is NOT installed, so uvicorn cannot serve /ws (add to pyproject); (2) there is no bus topic for `ClosedTrade`, so `/trades` stays empty until one exists (proposal: additive `trade.closed` topic; recorder already has `Database.add_closed_trade`); (3) `GET /limits` is an additive endpoint not in §7; (4) TypeScript pinned to ~5.9 because openapi-typescript needs the TS 5 JS API.
 
 ## qa-verifier
-DONE (ACCEPTED by lead): T1.18 fake broker, T1.19 risk + Sharpe gate property tests, T1.20 replay harness. ADR-014 applied to the fake (Position.label, min commission per side); my suites 123 passed
+DONE: T2.9 fault suite LIVE against the real engine (main.py): 17 scenarios pass 3/3 runs, xfail markers removed; T2.10, T2.11 done. Next (Wave 3): RUNBOOK, GO_LIVE_CHECKLIST
+- T2.11 DONE: `docs/reviews/execution_review.md` (T2.1-T2.3 working tree on 0418ada): 0 critical, 0 high, 1 medium (X-1 trade opened+closed during an outage declared LOST, no trade.closed: lead contract deal history + broker-connectivity), 3 low (X-2 untracked tasks, X-3 kill never re-flattens, X-4 two kill-state sources: lead main.py), 1 info. Failing tests in `tests/integration/test_execution_review.py`. Fake: MARKET SL/TP now relative to the actual fill (as on the wire).
+- Responses: X-2, X-3 FIXED and verified (X-3 marker removed); X-4 → ADR-018 (flag file only, lead main.py); X-1 → ADR-017 (`BrokerGateway.deals_since`): FakeBroker implements it (`test_deals_since_reports_a_trade_made_while_disconnected`); X-1 test stays xfail until broker-connectivity's resolution path lands.
+- T2.9 harness updated to the ACCEPTED seam (gate_seed mapping, SilentStrategy for the id, GATE recorded); added ADR-015 (no seed → shadow + alert; seed → executes) and ADR-016 (holiday close → block + flatten) cases: 17 scenarios, xfail until main.py.
+- T2.9: `tests/fault/harness.py` (the one place that drives `engine.main.build_engine`, seam proposed to lead; sim clock = fake broker clock, Wed 12:00 UTC) + `tests/fault/test_fault_injection.py`: disconnect before/after the broker (no duplicate, label attribution), duplicate/out-of-order reports, stale data, daily limit, kill <2 s + flag survives restart, kill via flag file, clock skew small/large (pre-flight), rate-limit pressure, throttle burst, restart mid-loss-streak, unprotected position at startup. Harness mechanics smoke-tested against a stub engine.
+- T2.10 DONE: `docs/reviews/risk_review.md` at 79d903e (R-1, R-2, R-6 since FIXED by risk-engine and verified; R-3/R-5 accepted, blocked; R-4 open with lead): 0 critical, 1 high (R-4 gate bootstrap, lead), 3 medium (R-1 partial-fill entry, R-2 daily-lock re-latch: risk-engine, failing tests in `tests/integration/test_risk_review.py`; R-3 holidays: lead contract), 2 low. Fake broker: one ClosedTrade per fully closed position (ADR-012).
+Wave 1 DONE (committed e2d6128): T1.18 fake broker, T1.19 risk + Sharpe gate property tests, T1.20 replay harness. ADR-014 applied to the fake (Position.label, min commission per side) and to the property loss oracle; `make verify` green (730 passed)
 - T1.18 `tests/fakes/fake_broker.py`: deterministic in-process Open API `BrokerGateway` (sim clock, seeded). Per-order `OrderScript`: fills/partials, slippage, rejects (execution event, order error keyed by clientMsgId, uncorrelated = silence), ack/fill delays, duplicates, reorder, positions without SL/TP, disconnect before/after the broker. Plus token expiry, rate limit, leverage/balance changes, broker SL/TP triggers, 50% Smart Stop Out (partial), expiry, clock skew, `tick_at` replay. `broker.violations` flags resend-without-reconcile, orders before reconcile, duplicate client ids; `broker.stop_outs` records stop-outs. Helpers: `tests/fakes/{specs,ticks,factories,risk_adapter}.py`. 51 self-tests.
-- T1.19 `tests/property/test_risk_invariants.py` (38, incl. the cross-day loss streak after risk-engine's A6 fix) + `test_sharpe_gate_invariants.py` (7), written from BRIEF §5 before reading engine/risk. Run against `DefaultRiskEngine(risk, news, spec)` and `SharpeGateImpl` (ADR-011 wiring); **all pass, no xfail left, no risk findings**. Negative tests are differential (the same case without the fault must be approved), so a fail-closed engine can't pass them vacuously; cooldown/daily-lock tests use fresh timestamps and have positive controls. Validated against a scratch reference: 14/14 risk mutants and 3/3 gate mutants caught. `HYPOTHESIS_EXPLORE=1` for random search (clean).
+- T1.19 `tests/property/test_risk_invariants.py` (39, incl. the cross-day loss streak after risk-engine's A6 fix) + `test_sharpe_gate_invariants.py` (7), written from BRIEF §5 before reading engine/risk. Run against `DefaultRiskEngine(risk, news, spec)` and `SharpeGateImpl` (ADR-011 wiring); **all pass, no xfail left, no risk findings**. Negative tests are differential (the same case without the fault must be approved), so a fail-closed engine can't pass them vacuously; cooldown/daily-lock tests use fresh timestamps and have positive controls. Validated against a scratch reference: 14/14 risk mutants and 3/3 gate mutants caught. `HYPOTHESIS_EXPLORE=1` for random search (clean).
 - T1.20 `tests/replay/`: harness (ticks → strategy → check_limits/evaluate per ADR-011 → orders → fake broker) with canonical-JSON digest. Identical across runs, across processes with different PYTHONHASHSEED, and Parquet (decimal128) vs in-memory; stub and real risk engines. In-test `TickMomentum` until quant-research strategies exist.
 - Fake broker errors now subclass `engine/transport/errors.py` (NotConnected / ConnectionLost / OpenApiError / TradingNotPermitted), per broker-connectivity; like the real gateway, `place()` refuses bad volume, wrong-side SL/TP and excess price decimals locally (`local_validation=False` to reach the broker-side rejection events); its gateway matches the fake's report conventions. Contract gaps 1-4 closed by ADR-014.
 - Wave 2 plan: fault case "restart mid loss-streak across the day boundary" must drive the real startup path (main.py loading closed trades from storage into `DefaultRiskEngine(..., recent_closed_trades=...)`, risk-engine hook). Expected to fail until the lead wires it.
+- T2.9 un-xfail: 5 first-run failures were all on the QA side and fixed: decision correlation by publish order; kill-test seed SL at breakeven (add-on rule); skew test ignores the startup STALE_DATA; FakeBroker.reopen() models an engine restart (new client, same account). X-1 FIXED by broker-connectivity (deal history), marker removed. Observation sent to lead: a STALE_DATA alert fires on every startup before the first tick (alert noise).
