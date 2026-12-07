@@ -81,3 +81,23 @@ def test_daily_limit_locks_until_next_trading_day() -> None:
     assert second.exit_reason is ExitReason.END_OF_DATA
     # sizing on day 2 from equity 84.26: 0.2 x 84.26 / 1047 = 0.016 -> 0.01 lot
     assert second.trade.lots == D("0.01")
+
+
+def test_cached_day_boundaries_match_direct_computation() -> None:
+    from backtest.synthetic import SYNTHETIC_REGIMES, Regime, SyntheticConfig, generate_ticks
+    from engine.risk.filters import trading_day_start_ns
+
+    slow = tuple(Regime(r.name, 0.0, r.vol_per_sqrt_s, 0.05, 1.0) for r in SYNTHETIC_REGIMES)
+    ticks = generate_ticks(
+        SyntheticConfig(start_ns=T0, days=3, seed=1, regimes=slow, schedule=BREAK)
+    )
+    res = run_backtest(
+        ticks.iter_ticks(),
+        ScriptedStrategy({}),
+        real_risk(synth_spec(schedule=BREAK)),
+        synth_spec(schedule=BREAK),
+        settings(),
+    )
+    expected = sorted({trading_day_start_ns(BREAK, int(t)) for t in ticks.recv_ts_ns})
+    assert [d.day_ns for d in res.days] == expected
+    assert len(expected) == 4  # Mon..Wed UTC spans 4 trading days (each opens 22:00 the day before)

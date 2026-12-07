@@ -47,7 +47,7 @@ from engine.contracts import (
     Tick,
 )
 from engine.market_data.bars import BarBuilder
-from engine.risk.filters import trading_day_start_ns
+from engine.risk.filters import next_trading_day_start_ns, trading_day_start_ns
 
 _ORDER_NS = uuid.UUID("6f1d8a52-6c43-4c55-9a3e-2b8f0f0e7a11")
 
@@ -84,6 +84,7 @@ class Backtester:
 
         cap = settings.initial_capital
         self._day_key: int | None = None
+        self._next_day_ns = -1  # cache: the day key can only change at or after this time
         self._day_start_equity = cap
         self._day_trades_from = 0
         self._peak = cap
@@ -247,7 +248,12 @@ class Backtester:
 
             # Same boundary and clock as the risk engine (daily lock, closed_trades_today):
             # the reopen after the daily break, evaluated at now_ns = local receive time.
-            day = trading_day_start_ns(self.spec.schedule, tick.recv_ts_ns)
+            now = tick.recv_ts_ns
+            if now >= self._next_day_ns or now < (self._day_key or 0):
+                day = trading_day_start_ns(self.spec.schedule, now)
+                self._next_day_ns = next_trading_day_start_ns(self.spec.schedule, now)
+            else:
+                day = self._day_key if self._day_key is not None else -1
             new_day = day != self._day_key
             if new_day:
                 self._close_day(prev_equity, prev_ts)

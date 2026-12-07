@@ -12,6 +12,7 @@ import pytest
 
 from backtest.data import TickArrays, read_ticks_parquet, write_ticks_parquet
 from backtest.synthetic import (
+    SYNTHETIC_REGIMES,
     Regime,
     SyntheticConfig,
     _regime_path,
@@ -94,7 +95,9 @@ def test_price_continuous_across_day_chunks() -> None:
 
 
 class TestParquet:
-    def test_round_trip(self, tmp_path: Path, two_days: TickArrays) -> None:
+    def test_round_trip(self, tmp_path: Path) -> None:
+        slow = tuple(Regime(r.name, 0.0, 0.05, 0.05) for r in SYNTHETIC_REGIMES)
+        two_days = generate_ticks(cfg(regimes=slow))  # ~4k ticks over 2 UTC dates
         files = write_ticks_parquet(two_days, tmp_path, "SYNTH")
         assert [f.parent.name for f in files] == ["date=2026-01-05", "date=2026-01-06"]
         back = read_ticks_parquet(tmp_path, "SYNTH", digits=2)
