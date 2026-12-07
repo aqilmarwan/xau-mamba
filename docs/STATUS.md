@@ -15,12 +15,39 @@ Each agent edits **only its own section**. Format: `STATE: task`, then bullet no
 | **2** | Integrate | broker-connectivity: orders, portfolio, kill switch · lead plus risk-engine: `main.py` wiring · quant-research: momentum_v1 and walk-forward · dashboard: backtest page and real bus · qa-verifier: fault suite, risk and execution reviews | End-to-end on the fake broker passes; reviews have no open critical issues |
 | **3** | Demo forward test | Everyone fixes their own modules; quant-research: weekly live-vs-backtest comparison; qa-verifier: runbook and go-live checklist | ≥ 2–4 weeks on demo; checklist filled in → **human decides on live** |
 
+## Wave 1 task board (lead maintains; owners self-claim unblocked tasks in their lane)
+
+| Task | Owner | Depends on | State |
+|---|---|---|---|
+| T1.1 Open API transport: vendored protos (ADR-007), framing, clientMsgId correlation, 10 s heartbeat, reconnect with backoff+jitter, rate limiters 50/s and 5/s. FIX QUOTE session only if T0.1c later justifies it | broker-connectivity | - | OPEN |
+| T1.2 auth: token storage and refresh (secrets never logged) | broker-connectivity | - | OPEN |
+| T1.3 BrokerGateway (Open API) + market_data: ticks, bar builder, Parquet recorder with gap detection, historical downloader | broker-connectivity | T1.1, T1.2 | BLOCKED |
+| T1.4 sizing: both modes, tranches, add-on rules | risk-engine | - | OPEN |
+| T1.5 checks: SL/TP required, SL feasibility, volume rules, max positions, same direction, throttle | risk-engine | - | OPEN |
+| T1.6 limits: daily, cooldown, trailing DD kill, hard-loss kill | risk-engine | - | OPEN |
+| T1.7 margin_guard 100% / 70% | risk-engine | - | OPEN |
+| T1.8 filters: spread, daily break from schedule (DST), news, Friday, stale, disconnected | risk-engine | - | OPEN |
+| T1.9 sharpe_gate | risk-engine | - | OPEN |
+| T1.10 Strategy protocol base + synthetic tick generator | quant-research | - | OPEN |
+| T1.11 backtest engine (same Strategy/RiskEngine code; stub risk until T1.4-T1.8) | quant-research | T1.10 | BLOCKED |
+| T1.12 cost model + conservative fills + latency injection | quant-research | - | OPEN |
+| T1.13 metrics + Monte Carlo risk of ruin | quant-research | - | OPEN |
+| T1.14 swap in the real RiskEngine | quant-research | T1.4-T1.8 | BLOCKED |
+| T1.15 storage: SQLite WAL schema per CONTRACTS §8, migrations, Parquet helper | dashboard | - | OPEN |
+| T1.16 FastAPI REST + WebSocket per CONTRACTS §7 with mock_source | dashboard | T1.15 | BLOCKED |
+| T1.17 TypeScript live page (all BRIEF §8 widgets, kill button with typed confirmation, NO reset), generated TS types | dashboard | T1.16 | BLOCKED |
+| T1.18 tests/fakes/fake_broker.py (scripted Open API scenarios) | qa-verifier | - | OPEN |
+| T1.19 property tests for risk invariants from BRIEF §5 only (xfail(strict=True) until the code exists) | qa-verifier | - | OPEN |
+| T1.20 replay harness + determinism test | qa-verifier | T1.18 | BLOCKED |
+
+Wave 1 exit: every T1 task complete and green, each module passes against the fake broker or mocks.
+
 ## lead
-DONE: Wave 0 (exit criteria met 2026-12-07)
+IN PROGRESS: Wave 1 (Wave 0 exit met 2026-12-07)
 - CONTRACTS FROZEN (ADR-010). `make verify` green. `docs/findings/connectivity.md` committed (af83e69).
 - Route decided by the human: Open API execution (ADR-009). FIX for QUOTE prices only, if measured better.
 - Human blockers (don't block Wave 1): Open API app activation (trading scope); `.env.demo` needs CTRADER_ENV=demo restored and CTRADER_ACCOUNT_ID fixed; FIX_* keys optional.
-- Next: Wave 1.
+- Wave 1 started: all five teammates active; reviewing and committing per task.
 
 ## broker-connectivity
 IDLE (T0.2 written; T0.1a/T0.1c demo runs BLOCKED on credentials and Open API app activation, lead notified)
