@@ -67,6 +67,7 @@ from engine.contracts import (
 from engine.gate.sharpe_gate import SharpeGateImpl, SignalRoute
 from engine.market_data.recorder import TickRecorder
 from engine.market_data.service import MarketDataService
+from engine.market_data.spec_archive import SpecArchive
 from engine.ops.alerts import AlertRouter, Notifier
 from engine.ops.kill_switch import KillSwitch
 from engine.ops.latency import LatencyRecorder
@@ -241,6 +242,7 @@ class Engine:
 
         # --- market data -------------------------------------------------------
         recorder = None
+        archive = None
         if cfg.market_data.record_ticks:
             recorder = TickRecorder(
                 _abs(cfg.storage.ticks_dir),
@@ -248,8 +250,16 @@ class Engine:
                 lambda: self._spec().schedule,
                 gap_alert_s=cfg.market_data.gap_alert_s,
             )
+            # the spec in force next to the recorded ticks, for backtests on them (T3.3)
+            archive = SpecArchive(_abs(cfg.storage.ticks_dir), spec.name)
         md = MarketDataService(
-            self.gateway, self.bus, spec=spec, timeframes=cfg.timeframes, recorder=recorder
+            self.gateway,
+            self.bus,
+            spec=spec,
+            timeframes=cfg.timeframes,
+            recorder=recorder,
+            spec_archive=archive,
+            clock_ns=self.clock_ns,
         )
         md.on_tick(self._on_tick)
         md.on_bar(self._on_bar)
@@ -697,6 +707,8 @@ class Engine:
             assert self.portfolio is not None
             self.risk.update_spec(spec)
             self.portfolio.spec = spec
+            if self.market_data is not None:
+                self.market_data.update_spec(spec)
             self._margin = None  # leverage tiers or min lot may have changed
 
     # ------------------------------------------------------------------ helpers
