@@ -362,3 +362,117 @@ async def test_holiday_close_blocks_entries_and_flattens_before_it(tmp_path: Pat
         assert not d.approved
     finally:
         await h.stop()
+
+
+# ======================================================== main.py review: H-1, M-1, feed
+
+
+async def test_h1_resting_limit_entry_blocks_a_second_entry_and_is_cancelled_on_daily_lock(
+    h: FaultHarness,
+) -> None:
+    """risk-engine main.py review H-1; ADR-011 'a working entry order blocks adds; CANCEL_ALL
+    fires on a daily lock'; BRIEF §5.2 daily limit closes EVERYTHING (pending orders too)."""
+    first = h.signal(Side.BUY, OrderType.LIMIT, limit_offset=D(20))  # rests: not marketable
+    await h.wait_until(lambda: bool(h.broker.working_orders_view()), timeout_s=5)
+    order = next(o for o in h.engine.order_manager.orders.values() if o.intent.signal == first)
+    await h.wait_until(lambda: order.state is OrderState.ACCEPTED, timeout_s=5)
+    assert h.broker.positions_view() == []
+
+    placed = h.placed()
+    second = h.signal(Side.BUY)
+    await h.wait_until(lambda: h.decision_for(second) is not None, timeout_s=5)
+    d = h.decision_for(second)
+    assert d is not None
+    assert not d.approved
+    assert d.checks["no_working_entry"] is False
+    await h.run_for(1)
+    assert h.placed() == placed
+
+    h.broker.adjust_balance("-35")  # -28% of day start equity: daily lock
+    await h.wait_until(h.flat, timeout_s=5)
+    assert RiskEventKind.DAILY_LIMIT in h.event_kinds()
+    assert order.state is OrderState.CANCELLED
+    assert h.broker.positions_view() == []  # cancelled, never filled
+    h.assert_no_violations()
+
+
+async def test_m1_watchdog_kills_when_risk_checks_keep_failing(h: FaultHarness) -> None:
+    """risk-engine main.py review M-1: the BRIEF §5 controls must never go silently offline.
+    If check_limits keeps raising, a critical alert fires and the kill switch flattens the
+    account within ~3-4 loop periods (loop_timer_s = 1 s)."""
+    h.signal(Side.BUY)
+    await h.wait_until(lambda: len(h.broker.positions_view()) == 1, timeout_s=5)
+
+    def broken(*_a: object, **_k: object) -> object:
+        raise RuntimeError("qa: risk checks broken")
+
+    h.engine.risk.check_limits = broken
+    period = h.app.engine.runtime.loop_timer_s
+    elapsed = await h.wait_until(lambda: h.engine.killed and h.flat(), timeout_s=6 * period)
+    assert elapsed <= 5 * period, elapsed
+    assert any(k.killed for k in h.kills)
+    # The switch publishes its CRITICAL event once the flatten is done.
+    await h.wait_until(
+        lambda: any(
+            e.kind is RiskEventKind.KILL_SWITCH and e.severity.value == "critical" for e in h.events
+        ),
+        timeout_s=2,
+    )
+    assert kill_flag(h).exists()
+    h.assert_no_violations()
+
+
+async def test_silent_feed_raises_a_critical_stale_alert_and_never_arms(tmp_path: Path) -> None:
+    """BRIEF §5.4 stale data / §11 pre-flight: no tick at all after start -> no STALE_DATA
+    noise before the first-tick timeout, then ONE critical STALE_DATA alert; nothing traded."""
+    timeout_s = 2.0
+    h = FaultHarness(tmp_path, engine_overrides={"preflight": {"first_tick_timeout_s": timeout_s}})
+    await h.start(ticks=False)
+    try:
+        await h.run_for(timeout_s - 1.0, ticks=False)
+        assert RiskEventKind.STALE_DATA not in h.event_kinds()  # no startup noise
+        h.signal(Side.BUY)
+        await h.wait_until(
+            lambda: any(e.kind is RiskEventKind.STALE_DATA for e in h.events),
+            timeout_s=timeout_s + 2,
+            ticks=False,
+        )
+        stale = [e for e in h.events if e.kind is RiskEventKind.STALE_DATA]
+        assert stale[0].severity.value == "critical"
+        assert any("tick" in e.lower() for e in h.engine.preflight_errors)
+        assert h.placed() == 0
+    finally:
+        await h.stop()
+
+
+async def test_m1_watchdog_kills_when_risk_checks_never_succeed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """risk-engine findings §8, M-1 residual (fixed in 930b789): check_limits raising from
+    the very first call must not leave the §5 controls silently offline. A position open at
+    startup (no kill, no close, no margin guard otherwise) is flattened by the watchdog's
+    kill within a few loop periods of the session being ready with an account."""
+    from engine.risk.engine import DefaultRiskEngine
+
+    def broken(*_a: object, **_k: object) -> object:
+        raise RuntimeError("qa: risk checks broken from start")
+
+    monkeypatch.setattr(DefaultRiskEngine, "check_limits", broken)
+    h = FaultHarness(tmp_path)
+    h.broker.seed_position(Side.BUY, "0.01", "1995.00", sl="1990.00", tp="2010.00")
+    await h.start()
+    try:
+        period = h.app.engine.runtime.loop_timer_s
+        await h.wait_until(lambda: h.engine.killed and h.flat(), timeout_s=8 * period)
+        await h.wait_until(
+            lambda: any(
+                e.kind is RiskEventKind.KILL_SWITCH and e.severity.value == "critical"
+                for e in h.events
+            ),
+            timeout_s=2,
+        )
+        assert kill_flag(h).exists()
+        assert h.placed() == 0
+        h.assert_no_violations()
+    finally:
+        await h.stop()

@@ -100,9 +100,12 @@ class SilentStrategy:
         return None
 
 
-def app_config(tmp: Path) -> AppConfig:
+def app_config(
+    tmp: Path, engine_overrides: Mapping[str, Mapping[str, Any]] | None = None
+) -> AppConfig:
     """The real config with every writable path redirected into ``tmp`` (in-memory copy;
-    the locked risk.yaml values are unchanged)."""
+    the locked risk.yaml values are unchanged). ``engine_overrides`` patches sections of
+    default.yaml for a scenario, e.g. ``{"preflight": {"first_tick_timeout_s": 2.0}}``."""
     app = load_config()
     storage = app.engine.storage.model_copy(
         update={
@@ -112,7 +115,10 @@ def app_config(tmp: Path) -> AppConfig:
             "runs_dir": tmp / "runs",
         }
     )
-    engine = app.engine.model_copy(update={"storage": storage})
+    updates: dict[str, Any] = {"storage": storage}
+    for section, values in (engine_overrides or {}).items():
+        updates[section] = getattr(app.engine, section).model_copy(update=dict(values))
+    engine = app.engine.model_copy(update=updates)
     ks = app.risk.kill_switch.model_copy(update={"flag_file": tmp / "state" / "KILLED"})
     risk = app.risk.model_copy(update={"kill_switch": ks})
     return app.model_copy(update={"engine": engine, "risk": risk, "news": NewsCalendar()})
@@ -125,12 +131,13 @@ class FaultHarness:
         *,
         broker: FakeBroker | None = None,
         seed_gate: bool = True,
+        engine_overrides: Mapping[str, Mapping[str, Any]] | None = None,
         **broker_kwargs: Any,
     ) -> None:
         self.tmp = tmp
         self.state_dir = tmp / "state"
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        self.app = app_config(tmp)
+        self.app = app_config(tmp, engine_overrides)
         self.broker = broker or FakeBroker(
             balance=D(125), bid=D("2000.00"), ask=D("2000.20"), **broker_kwargs
         )
@@ -150,7 +157,7 @@ class FaultHarness:
 
     # ------------------------------------------------------------------ lifecycle
 
-    async def start(self) -> None:
+    async def start(self, *, ticks: bool = True) -> None:
         main = importlib.import_module("engine.main")
         seed: Mapping[str, Sequence[ClosedTrade]] = (
             {STRATEGY_ID: gate_seed()} if self.seed_gate else {}
@@ -166,7 +173,7 @@ class FaultHarness:
         self._recorder = asyncio.create_task(self._record())
         await asyncio.sleep(0)
         await self.engine.start()
-        await self.run_for(0.5)
+        await self.run_for(0.5, ticks=ticks)
 
     async def stop(self) -> None:
         if self.engine is not None:

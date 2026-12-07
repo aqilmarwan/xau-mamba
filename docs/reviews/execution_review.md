@@ -29,11 +29,14 @@ Every scenario I ran against these modules on the fake broker ended with `broker
 
 Findings: 0 critical, 0 high, 1 medium, 3 low, 1 info.
 
-**Status after the responses (qa-verifier re-check):**
-- **Fixed and verified:** X-2 and X-3. The X-3 test passes and its xfail marker is removed.
-- **Agreed, waiting on the lead:** X-4 (the flag file is the single source of truth; the lead wires main.py) and X-1 (DealHistory contract decision).
-- **Acknowledged:** X-5, which becomes exact once X-1's deal history exists.
- X-1 and X-3 have failing tests (`xfail(strict=True)` in `tests/integration/test_execution_review.py`).
+**Status (qa-verifier re-check, Wave 2 exit):**
+- **Fixed and verified:**
+  - X-1: deal history, ADR-017; `test_x1_...` passes
+  - X-2: TaskSet
+  - X-3: kill re-check; `test_x3_...` passes
+  - X-4: ADR-018; `main.py` decides "killed" from the flag file only, via `KillSwitch.enforce_on_startup`; E2E `test_kill_switch_flattens_in_under_2s_and_survives_restart`
+  - X-5: costs now come from the broker's deals
+- **No finding is open.**
 
 | ID | Sev | Finding | Where | BRIEF | Owner | Test | Response |
 |---|---|---|---|---|---|---|---|

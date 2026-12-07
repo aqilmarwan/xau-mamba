@@ -20,12 +20,13 @@ The engine implements every BRIEF §5 rule. Where the BRIEF is ambiguous, the re
 
 Findings: 0 critical, 1 high, 3 medium, 2 low.
 
-**Status after the responses (qa-verifier re-check):**
-- **Fixed and verified:** R-1, R-2 and R-6. My failing tests now pass, so their xfail markers are removed and they guard against regressions.
-- **Accepted and open, blocked:** R-3 (needs a contract field from the lead) and R-5 (needs demo evidence).
-- **Open:** R-4, the lead's main.py wiring, which T2.9 covers end to end.
-- **Property suite:** the full suite still passes against the fixed engine.
- R-1 and R-2 have failing tests: three in total, each `xfail(strict=True)`, in `tests/integration/test_risk_review.py`.
+**Status (qa-verifier re-check, Wave 2 exit, HEAD d8a7a06 + this batch):**
+- **Fixed and verified:**
+  - R-1, R-2, R-6 by risk-engine; tests in `tests/integration/test_risk_review.py`
+  - R-3 by ADR-016 (holidays): E2E `test_holiday_close_blocks_entries_and_flattens_before_it`
+  - R-4 by ADR-015 (gate seed): E2E `test_without_a_gate_seed_every_signal_is_shadow_and_an_alert_says_why` and `test_with_a_gate_seed_the_strategy_executes`
+- **Open:** R-5 (LOW), which needs demo evidence.
+- **No CRITICAL or HIGH finding is open.**
 
 | ID | Sev | Finding | Where | BRIEF | Owner | Test | Response |
 |---|---|---|---|---|---|---|---|
