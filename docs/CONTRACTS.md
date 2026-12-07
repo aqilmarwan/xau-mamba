@@ -1,6 +1,6 @@
 # CONTRACTS: shared interfaces (owner: lead)
 
-> **Status: DRAFT (implemented in `engine/contracts/`, 2026-12-07).** Freezes when the lead has applied `docs/findings/connectivity.md` (T0.2); the freeze date is recorded as an ADR.
+> **Status: FROZEN 2026-12-07 (ADR-010).** Implemented in `engine/contracts/`.
 > After the freeze, changes follow the process in `CLAUDE.md`.
 > **The code in `engine/contracts/` is canonical.** This file mirrors it; if they ever disagree, tell the lead.
 > Import everything from `engine.contracts`. Never redefine these types locally.
@@ -82,7 +82,8 @@ class ExecutionReport:
     route: ExecutionRoute = "openapi"     # additive
     exec_id: str | None = None            # additive: de-duplication key
 ```
-- `exec_id`: a unique key per execution event, used to drop duplicates. For the Open API it is built from the event's order id, deal id and execution type. (For reference only, since FIX is not used for orders: cTrader FIX sends no ExecID (17), so a FIX transport would use `"{OrderID}:{ExecType}:{OrdStatus}:{CumQty}:{TransactTime}"`.)
+- `exec_id`: a unique key per execution event, used to drop duplicates (findings §6). Open API: fills use `oa:deal:{dealId}`; other events use `oa:{executionType}:{orderId}:{order.utcLastUpdateTimestamp}` (falling back to the position's timestamp when there is no order).
+- `ProtoOAOrderErrorEvent` carries no `clientOrderId`: the transport correlates it by the request's `clientMsgId`, so the order manager keeps a `clientMsgId -> client_order_id` map. (For reference only, since FIX is not used for orders: cTrader FIX sends no ExecID (17), so a FIX transport would use `"{OrderID}:{ExecType}:{OrdStatus}:{CumQty}:{TransactTime}"`.)
 - `OrderIntent.ttl_ms`: the transport sets the broker-side expiry where the API supports it (Open API `expirationTimestamp`), and the order manager **also** cancels locally at the TTL as a backstop.
 
 ## 4. Risk events and actions (`engine/contracts/risk.py`)

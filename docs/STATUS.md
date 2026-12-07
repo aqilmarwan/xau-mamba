@@ -16,15 +16,11 @@ Each agent edits **only its own section**. Format: `STATE: task`, then bullet no
 | **3** | Demo forward test | Everyone fixes their own modules; quant-research: weekly live-vs-backtest comparison; qa-verifier: runbook and go-live checklist | ≥ 2–4 weeks on demo; checklist filled in → **human decides on live** |
 
 ## lead
-IN PROGRESS: Wave 0 exit (route decided: ADR-009)
-- (1) FIX_* keys missing from .env.demo, so T0.1c can't run. (2) Open API app not active (CH_CLIENT_AUTH_FAILURE "OA client is not in active state"), so T0.1a can't run: no spec/leverage/commission/account state.
-- Human decided Open API execution (ADR-009). Remaining for exit: commit broker-connectivity's T0 work after its lint fix, then freeze CONTRACTS.
-- Pivot applied (ADR-006).
-- DONE T0.3 scaffold (pyproject + uv.lock, package layout, ruff/mypy strict/pytest with `demo` marker).
-- DONE T0.4 contracts in `engine/contracts/` (DRAFT, mirrors docs/CONTRACTS.md; JSON round-trip tests).
-- DONE T0.5 `engine/bus.py` + `config/default.yaml` + `engine/config.py` (risk.yaml loaded read-only).
-- DONE T0.6 `make verify` green: 88 tests. Commit 3e49c6d.
-- Next: apply connectivity findings → freeze CONTRACTS (ADR) → Wave 0 report.
+DONE: Wave 0 (exit criteria met 2026-12-07)
+- CONTRACTS FROZEN (ADR-010). `make verify` green. `docs/findings/connectivity.md` committed (af83e69).
+- Route decided by the human: Open API execution (ADR-009). FIX for QUOTE prices only, if measured better.
+- Human blockers (don't block Wave 1): Open API app activation (trading scope); `.env.demo` needs CTRADER_ENV=demo restored and CTRADER_ACCOUNT_ID fixed; FIX_* keys optional.
+- Next: Wave 1.
 
 ## broker-connectivity
 IDLE (T0.2 written; T0.1a/T0.1c demo runs BLOCKED on credentials and Open API app activation, lead notified)
