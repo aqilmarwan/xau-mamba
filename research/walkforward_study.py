@@ -56,6 +56,7 @@ from backtest.walkforward import (
     window_score,
 )
 from engine.config import REPO_ROOT, GateConfig, load_config
+from engine.contracts import SymbolSpec
 from engine.strategies.momentum_v1 import MomentumV1Params
 
 NS = 1_000_000_000
@@ -100,7 +101,11 @@ def code_state() -> dict[str, Any]:
     for f in sorted(untracked):
         h.update(f.encode())
         h.update((REPO_ROOT / f).read_bytes())
-    return {"git_sha": git_sha(), "uncommitted_sha256": h.hexdigest()}
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=False
+    ).stdout.strip()
+    # Not backtest.output.git_sha(): that is cached per process and could never show a change.
+    return {"git_sha": head or "unknown", "uncommitted_sha256": h.hexdigest()}
 
 
 def summarize(res: BacktestResult, gate: GateConfig) -> dict[str, Any]:
@@ -151,6 +156,25 @@ def weekly_news(start_ns: int, days: int) -> tuple[int, ...]:
     return tuple(out)
 
 
+def datasets(
+    days: int, rate_scale: float, commission: Decimal, leverage: int
+) -> tuple[SymbolSpec, SyntheticSource, SyntheticSource]:
+    """The study's SYNTHETIC spec and datasets (shared with research/sizing_study.py)."""
+    spec = synthetic_spec(commission, leverage)
+    schedule = daily_break_schedule(21 * 3600, 3600)
+    news = weekly_news(MONDAY_2026_01_05, days)
+    common: dict[str, Any] = {"start_ns": MONDAY_2026_01_05, "days": days, "schedule": schedule}
+    regime_src = SyntheticSource(
+        SyntheticConfig(seed=11, regimes=regimes(rate_scale, True), news_ns=news, **common),
+        label="SYNTHETIC regime-switching (with trend drift)",
+    )
+    null_src = SyntheticSource(
+        SyntheticConfig(seed=12, regimes=regimes(rate_scale, False), news_ns=news, **common),
+        label="SYNTHETIC null (zero drift: no edge exists by construction)",
+    )
+    return spec, regime_src, null_src
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="momentum_v1 walk-forward study (SYNTHETIC)")
     ap.add_argument("--days", type=int, default=56, help="calendar days of synthetic data")
@@ -178,17 +202,8 @@ def main() -> None:
     base_source = "config/default.yaml" if cfg_params else "PROPOSED_DEFAULTS (config empty)"
     MomentumV1Params.model_validate(base)
 
-    spec = synthetic_spec(args.commission, args.leverage)
-    schedule = daily_break_schedule(21 * 3600, 3600)
-    news = weekly_news(MONDAY_2026_01_05, args.days)
-    common = {"start_ns": MONDAY_2026_01_05, "days": args.days, "schedule": schedule}
-    regime_src = SyntheticSource(
-        SyntheticConfig(seed=11, regimes=regimes(args.rate_scale, True), news_ns=news, **common),
-        label="SYNTHETIC regime-switching (with trend drift)",
-    )
-    null_src = SyntheticSource(
-        SyntheticConfig(seed=12, regimes=regimes(args.rate_scale, False), news_ns=news, **common),
-        label="SYNTHETIC null (zero drift: no edge exists by construction)",
+    spec, regime_src, null_src = datasets(
+        args.days, args.rate_scale, args.commission, args.leverage
     )
 
     settings = BacktestSettings.from_config(
@@ -425,6 +440,7 @@ def main() -> None:
 
     spreads = (ticks.ask_pts - ticks.bid_pts) / 10**ticks.digits
     study: dict[str, Any] = {
+        "args": {k: str(v) if isinstance(v, Decimal) else v for k, v in vars(args).items()},
         "DATA_SOURCE": (
             "SYNTHETIC ONLY - not evidence about real XAUUSD; final values need recorded ticks"
         ),

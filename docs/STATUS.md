@@ -44,11 +44,8 @@ IN PROGRESS: Wave 2 (Wave 1 exit met 2026-12-07)
 - Wave 1 started: all five teammates active; reviewing and committing per task.
 
 ## broker-connectivity
-IN REVIEW: T2.1-T2.3 committed (5f8a0a7). Follow-ups done and awaiting the lead's commit:
-  - ADR-017 deals_since, with outage-only trades resolved from deals (X-1);
-  - X-2 TaskSet; X-3 re-flatten while killed; X-5 exact costs from deals plus a per-deal minimum-commission estimate;
-  - ADR-016 holidays;
-  - load-proof tests (condition waits only, timeouts widened).
+DONE: T2.1-T2.3 and all follow-ups committed (5f8a0a7, a5ec54c): ADR-016 holidays, ADR-017 deals_since + outage resolution (X-1), X-2 TaskSet, X-3 re-flatten while killed, X-5 exact costs from deals, symbol_spec re-fetch, stream recovery.
+- Load check: 10 full-suite runs (5 rounds x 2 concurrent) = 10/10 green (915-916 passed, 0 failed). `make verify` green (916 py + 85 dashboard).
 - **T2.1** `engine/orders/{state,manager}.py`:
   - Monotonic state machine (never moves backwards on duplicate or re-ordered reports).
   - Idempotent client_order_id and Signal: never resent.
@@ -111,7 +108,7 @@ Wave 1 DONE: T1.4-T1.9 plus follow-ups (committed 5d7356d, d5991b9, a9113d7).
 - Decided (ADR-013): A3 (kill triggers = the kill-rule rows plus manual) and A11 (friday_flatten 0 = off). Still open [human]: placeholder sharpe_threshold/max_spread.
 
 ## quant-research
-IN PROGRESS: T2.5 momentum_v1, then T2.6 walk-forward + sensitivity. (Wave 1 T1.10-T1.14 DONE, committed 7367bbe; details below.)
+DONE: T2.5 momentum_v1, T2.6 walk-forward + sensitivity + sizing study (FINAL on SYNTHETIC data; `docs/findings/quant.md`). Proposals for the human: sharpe_threshold 0.25, min_trades 50, max_spread interim 0.20 USD (final from recorded spreads). Bottom line: no after-cost edge the gate would accept; full-margin sizing at USD 125 -> P(kill)=1.00 in days. Waiting for recorded ticks to rerun. (Wave 1 T1.10-T1.14 DONE, details below.)
 - T1.10: `engine/strategies/base.py` (`BaseStrategy`, `LookAheadError`, `build_signal`) and `backtest/synthetic.py` (SYNTHETIC regime-switching ticks with daily-break and news spread widening).
 - T1.11/T1.14: `backtest/engine.py` + `broker_sim.py` now drive the real `engine.risk.DefaultRiskEngine` per ADR-011:
   - `check_limits` on every tick, so it also precedes any `evaluate`
@@ -147,7 +144,7 @@ DONE: T1.15 storage, T1.16 API + mock_source, T1.17 live page (Wave 1)
 - Open items for the lead: (1) `websockets` is NOT installed, so uvicorn cannot serve /ws (add to pyproject); (2) there is no bus topic for `ClosedTrade`, so `/trades` stays empty until one exists (proposal: additive `trade.closed` topic; recorder already has `Database.add_closed_trade`); (3) `GET /limits` is an additive endpoint not in §7; (4) TypeScript pinned to ~5.9 because openapi-typescript needs the TS 5 JS API.
 
 ## qa-verifier
-DONE: T2.9 fault suite LIVE against the real engine (main.py): 17 scenarios pass 3/3 runs, xfail markers removed; T2.10, T2.11 done. Next (Wave 3): RUNBOOK, GO_LIVE_CHECKLIST
+IDLE: Wave 2 QA committed (87bd78e). Waiting for the lead to open Wave 3 (RUNBOOK, GO_LIVE_CHECKLIST); no Wave 3 draft started. Previous: fault suite 21 scenarios live (+ H-1 resting LIMIT blocks/cancelled on daily lock, M-1 watchdog kill when check_limits breaks mid-run AND when it never succeeds (both fail with the watchdog disabled), silent feed critical STALE_DATA); fault+integration 5/5 green under CPU load (25 passed, ~78 s); `make verify` 916 passed; no CRITICAL/HIGH open in docs/reviews/* (only R-5 LOW, demo evidence). Next: Wave 3 RUNBOOK + GO_LIVE_CHECKLIST
 - T2.11 DONE: `docs/reviews/execution_review.md` (T2.1-T2.3 working tree on 0418ada): 0 critical, 0 high, 1 medium (X-1 trade opened+closed during an outage declared LOST, no trade.closed: lead contract deal history + broker-connectivity), 3 low (X-2 untracked tasks, X-3 kill never re-flattens, X-4 two kill-state sources: lead main.py), 1 info. Failing tests in `tests/integration/test_execution_review.py`. Fake: MARKET SL/TP now relative to the actual fill (as on the wire).
 - Responses: X-2, X-3 FIXED and verified (X-3 marker removed); X-4 → ADR-018 (flag file only, lead main.py); X-1 → ADR-017 (`BrokerGateway.deals_since`): FakeBroker implements it (`test_deals_since_reports_a_trade_made_while_disconnected`); X-1 test stays xfail until broker-connectivity's resolution path lands.
 - T2.9 harness updated to the ACCEPTED seam (gate_seed mapping, SilentStrategy for the id, GATE recorded); added ADR-015 (no seed → shadow + alert; seed → executes) and ADR-016 (holiday close → block + flatten) cases: 17 scenarios, xfail until main.py.
