@@ -4,6 +4,11 @@ The ``Strategy`` protocol itself lives in ``engine.contracts`` (CONTRACTS §5) a
 redefined here. This module gives plug-ins a small, optional base class plus pure price
 helpers, so every strategy handles bars and prices the same way in live and in the backtest.
 
+Optional attribute ``required_timeframes: tuple[str, ...]``: the bar timeframes a strategy
+consumes. ``main.py`` refuses to start when any of them is missing from
+``cfg.engine.timeframes`` (live builds bars only for those). ``BaseStrategy`` defaults it to
+``()``, meaning no requirement.
+
 Rules every strategy follows (enforced by ``BaseStrategy`` where possible):
 - Pure: state in, signal out. No I/O, no clock reads, no randomness without an explicit seed.
 - No look-ahead: only **closed** bars are acted on. ``BaseStrategy.on_bar`` raises
@@ -107,6 +112,7 @@ class BaseStrategy(ABC):
     """
 
     strategy_id: str
+    required_timeframes: tuple[str, ...] = ()
 
     def __init__(self, strategy_id: str) -> None:
         if not strategy_id:

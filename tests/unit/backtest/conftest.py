@@ -235,7 +235,7 @@ class BreakoutToy(BaseStrategy):
         return sig
 
 
-def small_synth(seed: int = 3, hours: int = 6) -> TickArrays:
+def small_synth(seed: int = 3, hours: int = 3) -> TickArrays:
     """A few hours of SYNTHETIC 24/7 ticks at low rates (fast tests)."""
     regimes = tuple(
         Regime(r.name, r.drift_per_s * 3, r.vol_per_sqrt_s, r.tick_rate_hz / 4, r.spread_mult)

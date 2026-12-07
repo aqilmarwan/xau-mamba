@@ -18,7 +18,7 @@ from decimal import Decimal
 from backtest.engine import run_backtest
 from backtest.metrics import compute_metrics
 from backtest.montecarlo import KillThresholds, day_blocks, run_monte_carlo
-from backtest.output import write_run
+from backtest.output import DataSourceKind, write_run
 from backtest.settings import BacktestSettings
 from backtest.synthetic import SyntheticConfig, daily_break_schedule, generate_ticks
 from engine.config import REPO_ROOT, load_config
@@ -132,6 +132,7 @@ def main() -> None:
         data_fingerprint=ticks.fingerprint(),
         runs_dir=REPO_ROOT / cfg.engine.storage.runs_dir,
         monte_carlo=mc,
+        data_source_kind=DataSourceKind.SYNTHETIC,
         extra_meta={
             "data_source": "synthetic",
             "risk_engine": "engine.risk.DefaultRiskEngine",

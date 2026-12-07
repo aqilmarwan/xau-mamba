@@ -7,11 +7,12 @@ from decimal import Decimal as D
 from pathlib import Path
 
 import pyarrow.parquet as pq
+import pytest
 
 from backtest.engine import run_backtest
 from backtest.metrics import compute_metrics
 from backtest.montecarlo import KillThresholds, day_blocks, run_monte_carlo
-from backtest.output import make_run_id, write_run
+from backtest.output import DataSourceKind, make_run_id, write_run
 from engine.config import load_risk
 from tests.unit.backtest.conftest import (
     BREAK,
@@ -38,6 +39,7 @@ def test_write_run_files_and_schema(tmp_path: Path) -> None:
         spec=spec,
         data_fingerprint=ticks.fingerprint(),
         runs_dir=tmp_path,
+        data_source_kind=DataSourceKind.SYNTHETIC,
         monte_carlo=mc,
         extra_meta={"data_source": "synthetic"},
     )
@@ -56,6 +58,9 @@ def test_write_run_files_and_schema(tmp_path: Path) -> None:
     assert meta["settings"]["slippage_points"] == "0.05"
     assert meta["symbol_spec"]["commission_per_lot_side"] == "3.5"
     assert meta["git_sha"]
+    assert meta["kind"] == "backtest"
+    assert meta["data_source_kind"] == "synthetic"
+    assert meta["sharpe_basis"].startswith("A17")
     metrics = json.loads((out / "metrics.json").read_text())
     assert set(metrics) >= {"after_costs", "costs", "pre_cost", "execution", "gate", "monte_carlo"}
     trades = pq.read_table(out / "trades.parquet")
@@ -66,3 +71,24 @@ def test_write_run_files_and_schema(tmp_path: Path) -> None:
     eq = pq.read_table(out / "equity.parquet")
     assert eq.column_names == ["ts_ns", "balance", "equity", "margin_used", "open_positions"]
     assert eq.num_rows > 2
+
+
+def test_git_sha_is_resolved_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: two identical runs must get identical meta even if HEAD moves or git times
+    out between them (seen once as a determinism-test flake under full-suite load)."""
+    import subprocess
+
+    from backtest import output
+
+    answers = iter(["aaa\n", "bbb\n"])
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, stdout=next(answers), stderr="")
+
+    output.git_sha.cache_clear()
+    monkeypatch.setattr(output.subprocess, "run", fake_run)
+    try:
+        assert output.git_sha() == "aaa"
+        assert output.git_sha() == "aaa"  # HEAD "moved" to bbb: still the first answer
+    finally:
+        output.git_sha.cache_clear()

@@ -1,8 +1,10 @@
 """Write backtest runs to ``research/runs/<run_id>/`` (CONTRACTS §9; owner: quant-research).
 
 Files:
-- ``meta.json``: run id, strategy, settings, symbol spec, data range and fingerprint, seed,
-  git sha, ``created_utc`` (the only non-deterministic field).
+- ``meta.json``: run id, ``kind``, strategy, ``data_source_kind`` (synthetic | recorded),
+  settings, symbol spec, data range and fingerprint, seed, git sha, the Sharpe basis, and
+  ``created_utc`` (the only non-deterministic field). Runs of kind ``walkforward_oos`` are the
+  Sharpe-gate seed source (ADR-015, ``backtest.seed``).
 - ``metrics.json``: ``backtest.metrics.compute_metrics`` output, plus ``monte_carlo`` if run.
 - ``equity.parquet``: ts_ns:int64, balance/equity/margin_used: string (Decimal),
   open_positions:int32.
@@ -18,12 +20,13 @@ Decimal values travel as strings, as in the API (CONTRACTS §0).
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import subprocess
 from datetime import UTC, datetime
 from decimal import Decimal
-from enum import Enum
+from enum import Enum, StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +38,22 @@ from backtest.settings import BacktestSettings
 from engine.contracts import SymbolSpec
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+SHARPE_BASIS = "A17: per trade, r = pnl_net / (lots x entry), mean / sample stdev, not annualised"
+
+
+class DataSourceKind(StrEnum):
+    SYNTHETIC = "synthetic"
+    RECORDED = "recorded"
+
+
+class RunKind(StrEnum):
+    BACKTEST = "backtest"
+    WALKFORWARD_OOS = "walkforward_oos"
+    """After-cost, out-of-sample, stitched walk-forward trades: the only Sharpe-gate seed source
+    (ADR-015)."""
+    WALKFORWARD_OOS_AS_LIVE = "walkforward_oos_as_live"
+    WALKFORWARD_OOS_FRICTIONLESS = "walkforward_oos_frictionless"
 
 
 def to_jsonable(obj: Any) -> Any:
@@ -53,7 +72,11 @@ def to_jsonable(obj: Any) -> Any:
     return obj
 
 
+@functools.cache
 def git_sha() -> str:
+    """HEAD of the repo, resolved ONCE per process. Every run written by one process records the
+    same value even if HEAD moves (a concurrent commit) or ``git`` is slow under load, so run
+    metadata never differs between otherwise identical runs."""
     try:
         out = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -165,16 +188,24 @@ def write_run(
     spec: SymbolSpec,
     data_fingerprint: str,
     runs_dir: Path,
+    data_source_kind: DataSourceKind,
+    kind: RunKind = RunKind.BACKTEST,
     run_id: str | None = None,
     monte_carlo: dict[str, Any] | None = None,
     extra_meta: dict[str, Any] | None = None,
+    created_utc: datetime | None = None,
 ) -> Path:
+    if kind is RunKind.WALKFORWARD_OOS and settings.frictionless:
+        raise ValueError("a walkforward_oos run must be after costs (it seeds the Sharpe gate)")
     rid = run_id or make_run_id(res.strategy_id, settings, data_fingerprint)
     out = runs_dir / rid
     out.mkdir(parents=True, exist_ok=True)
     meta = {
         "run_id": rid,
+        "kind": kind.value,
         "strategy_id": res.strategy_id,
+        "data_source_kind": data_source_kind.value,
+        "sharpe_basis": SHARPE_BASIS,
         "settings": to_jsonable(settings),
         "symbol_spec": spec.model_dump(mode="json"),
         "data": {
@@ -186,7 +217,7 @@ def write_run(
         },
         "seed": settings.seed,
         "git_sha": git_sha(),
-        "created_utc": datetime.now(UTC).isoformat(),
+        "created_utc": (created_utc or datetime.now(UTC)).isoformat(),
         **(extra_meta or {}),
     }
     full = dict(metrics)

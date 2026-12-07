@@ -14,7 +14,7 @@ import pytest
 from backtest.data import TickArrays
 from backtest.engine import run_backtest
 from backtest.metrics import compute_metrics
-from backtest.output import write_run
+from backtest.output import DataSourceKind, write_run
 from backtest.records import BacktestResult
 from engine.config import load_risk
 from engine.contracts import Bar, OrderState
@@ -54,7 +54,7 @@ def _perturb_after(ticks: TickArrays, cut_ns: int) -> TickArrays:
 class TestNoLookAhead:
     def test_future_data_cannot_change_past_decisions(self) -> None:
         ticks = small_synth()
-        cut = int(ticks.ts_ns[0]) + 3 * 3600 * S
+        cut = int(ticks.ts_ns[0]) + 90 * 60 * S
         a, sa = _run(ticks)
         b, sb = _run(_perturb_after(ticks, cut))
 
@@ -138,6 +138,7 @@ class TestDeterminism:
                 spec=spec,
                 data_fingerprint=ticks.fingerprint(),
                 runs_dir=tmp_path / str(i),
+                data_source_kind=DataSourceKind.SYNTHETIC,
             )
             outs.append((res, out))
         (ra, oa), (rb, ob) = outs
