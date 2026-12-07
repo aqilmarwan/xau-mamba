@@ -126,9 +126,20 @@ class Strategy(Protocol):                 # pure: no I/O
 
 class RiskEngine(Protocol):               # pure: no I/O, no clock reads
     def evaluate(self, signal, account, positions, spec, market,
-                 expected_margin_per_min_lot: Decimal, now_ns: int) -> RiskDecision
+                 expected_margin_per_min_lot: Decimal, now_ns: int,
+                 *, working_orders: Sequence[WorkingOrder] = ()) -> RiskDecision
     def check_limits(self, account, closed_trades_today: Sequence[ClosedTrade],
-                     positions, market, now_ns: int) -> tuple[list[RiskEvent], list[RiskAction]]
+                     positions, market, now_ns: int,
+                     *, working_orders: Sequence[WorkingOrder] = ()
+                     ) -> tuple[list[RiskEvent], list[RiskAction]]
+    # Wiring rules (ADR-011):
+    # - call check_limits on every account/positions/tick update AND before evaluate;
+    #   evaluate fails closed ("limits_fresh") if limits are older than stale_after_seconds
+    # - every approval counts toward the orders-per-minute throttle
+    # - MarketState.connected means connected AND reconciled
+    # - events are edge-triggered; actions are level-triggered (repeated while the
+    #   condition holds), so action executors must be idempotent
+    # - a working entry order blocks adds; CANCEL_ALL fires on a daily lock or flatten
 
 class SharpeGate(Protocol):
     def update(self, trade: ClosedTrade) -> None

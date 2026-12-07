@@ -43,7 +43,13 @@ class Strategy(Protocol):
 
 @runtime_checkable
 class RiskEngine(Protocol):
-    """Pure and deterministic: no I/O, no clock reads (``now_ns`` is passed in)."""
+    """Pure and deterministic: no I/O, no clock reads (``now_ns`` is passed in).
+
+    Wiring rules (ADR-011): call ``check_limits`` on every account/positions/tick update AND
+    before ``evaluate`` (evaluate fails closed if limits are stale). Every approval counts
+    toward the orders-per-minute throttle. ``MarketState.connected`` means connected AND
+    reconciled. Events are edge-triggered; actions are level-triggered (repeated while the
+    condition holds), so action executors must be idempotent."""
 
     def evaluate(
         self,
@@ -54,6 +60,8 @@ class RiskEngine(Protocol):
         market: MarketState,
         expected_margin_per_min_lot: Decimal,
         now_ns: int,
+        *,
+        working_orders: Sequence[WorkingOrder] = (),
     ) -> RiskDecision: ...
 
     def check_limits(
@@ -63,6 +71,8 @@ class RiskEngine(Protocol):
         positions: Sequence[Position],
         market: MarketState,
         now_ns: int,
+        *,
+        working_orders: Sequence[WorkingOrder] = (),
     ) -> tuple[list[RiskEvent], list[RiskAction]]: ...
 
 
