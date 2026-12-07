@@ -180,7 +180,7 @@ ALL_SAMPLES: list[BaseModel] = [
         send_ts_ns=T0 - 210_000_000,
         ack_latency_ms=210.5,
         error=None,
-        route=ExecutionRoute.FIX,
+        route=ExecutionRoute.OPENAPI,
         exec_id="E-1",
     ),
     RiskEvent(kind=RiskEventKind.DAILY_LIMIT, severity=Severity.CRITICAL, ts_ns=T0, message="x"),

@@ -12,10 +12,10 @@ from engine.config import CONFIG_DIR, LiveNotApproved, load_config, load_risk
 from engine.contracts import ExecutionRoute
 
 
-def test_repo_config_loads_as_demo_with_fix_route() -> None:
+def test_repo_config_loads_as_demo_with_openapi_route() -> None:
     cfg = load_config()
     assert cfg.engine.env == "demo"
-    assert cfg.engine.execution.route is ExecutionRoute.FIX
+    assert cfg.engine.execution.route is ExecutionRoute.OPENAPI
     assert cfg.engine.symbol == "XAUUSD"
 
 
@@ -64,9 +64,16 @@ def test_live_requires_explicit_approval(cfg_dir: Path) -> None:
     assert load_config(cfg_dir, i_approve_live=True).engine.env == "live"
 
 
-def test_env_override_execution_route(cfg_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("XAU_EXECUTION__ROUTE", "openapi")
-    assert load_config(cfg_dir).engine.execution.route is ExecutionRoute.OPENAPI
+def test_env_override_reaches_engine_config(cfg_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XAU_API__PORT", "9999")
+    assert load_config(cfg_dir).engine.api.port == 9999
+
+
+def test_fix_execution_route_refused(cfg_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # ADR-009: cTrader FIX cannot attach SL/TP at placement (BRIEF §5.1, §12).
+    monkeypatch.setenv("XAU_EXECUTION__ROUTE", "fix")
+    with pytest.raises(ValidationError, match="cannot attach SL/TP"):
+        load_config(cfg_dir)
 
 
 def test_sl_tp_requirement_cannot_be_disabled(cfg_dir: Path) -> None:

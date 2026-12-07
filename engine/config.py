@@ -154,7 +154,16 @@ class NewsCalendar(_Frozen):
 
 
 class ExecutionConfig(_Frozen):
-    route: ExecutionRoute = ExecutionRoute.FIX
+    route: ExecutionRoute = ExecutionRoute.OPENAPI
+
+    @model_validator(mode="after")
+    def _route(self) -> Self:
+        if self.route is ExecutionRoute.FIX:
+            raise ValueError(
+                "execution.route=fix is refused: cTrader FIX cannot attach SL/TP at placement "
+                "(ADR-009). Use openapi."
+            )
+        return self
 
 
 class OpenApiConfig(_Frozen):

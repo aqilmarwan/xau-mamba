@@ -11,7 +11,7 @@
 - Enums are `StrEnum`s; JSON carries their value:
   - `Side`: `BUY | SELL` (helpers `.sign`, `.opposite`)
   - `OrderType`: `LIMIT | MARKET | STOP`
-  - `ExecutionRoute`: `fix | openapi` (ADR-006)
+  - `ExecutionRoute`: `openapi | fix`. Only `openapi` is allowed for orders (ADR-009)
 - Every model is **frozen** (immutable; use `model_copy(update=...)`) and **forbids unknown fields**.
 - Conversion to and from broker wire formats (Open API scaled integers, FIX tag values) happens only in `engine/transport/`.
 - IDs: `client_order_id: UUID` (ours, sent as FIX `ClOrdID` tag 11), `broker_order_id: int`, `position_id: int` (theirs).
@@ -30,7 +30,7 @@ class SymbolSpec:  symbol_id: int; name: str; digits: int; pip_position: int
                    commission_per_lot_side: Dec        # USD per 1.00 lot per side
                    leverage_tiers: list[LeverageTier]
                    schedule: list[SessionInterval]
-                   fix_symbol_id: int | None = None   # additive (ADR-006): FIX tag 55 id, via 35=x
+                   fix_symbol_id: int | None = None   # additive: FIX QUOTE symbol id (tag 55), via 35=x
 class MarketState: last_tick: Tick | None; spread: Dec; stale: bool; connected: bool
 ```
 
@@ -79,13 +79,11 @@ class ExecutionReport:
     client_order_id: UUID; broker_order_id: int | None; position_id: int | None
     state: OrderState; filled_lots: Dec; fill_price: Dec | None
     ts_ns: TsNs; send_ts_ns: TsNs | None; ack_latency_ms: float | None; error: str | None
-    route: ExecutionRoute = "fix"         # additive (ADR-006)
+    route: ExecutionRoute = "openapi"     # additive
     exec_id: str | None = None            # additive: de-duplication key
 ```
-- `exec_id` rule (FIX): cTrader sends no ExecID (17), so the transport sets
-  `"{OrderID}:{ExecType}:{OrdStatus}:{CumQty}:{TransactTime}"` (tags 37:150:39:14:60).
-- `OrderIntent.ttl_ms` (FIX): the transport sends `126 ExpireTime` rounded **up** to whole seconds,
-  and the order manager **also** cancels locally at the TTL (backstop).
+- `exec_id`: a unique key per execution event, used to drop duplicates. For the Open API it is built from the event's order id, deal id and execution type. (For reference only, since FIX is not used for orders: cTrader FIX sends no ExecID (17), so a FIX transport would use `"{OrderID}:{ExecType}:{OrdStatus}:{CumQty}:{TransactTime}"`.)
+- `OrderIntent.ttl_ms`: the transport sets the broker-side expiry where the API supports it (Open API `expirationTimestamp`), and the order manager **also** cancels locally at the TTL as a backstop.
 
 ## 4. Risk events and actions (`engine/contracts/risk.py`)
 ```python
@@ -104,8 +102,8 @@ class RiskAction: kind: RiskActionKind; position_id: int | None; reason: str
 
 ## 5. Interfaces (`engine/contracts/protocols.py`, all `runtime_checkable`)
 ```python
-class BrokerGateway(Protocol):            # ONE implementation, hybrid inside (ADR-006):
-                                          # Open API read-only + FIX for every order action
+class BrokerGateway(Protocol):            # ONE implementation (ADR-009): Open API for data and
+                                          # orders; FIX QUOTE for prices only if measured better
     async def connect(self) -> None
     async def close(self) -> None
     async def symbol_spec(self, name: str) -> SymbolSpec
@@ -188,5 +186,5 @@ Parquet: `data/ticks/XAUUSD/date=YYYY-MM-DD/*.parquet` (`ts_ns, recv_ts_ns, bid,
 - `load_risk()` loads `risk.yaml` alone. Risk values are exact Decimals.
 - Engine settings can be overridden by env vars with the `XAU_` prefix and `__` nesting (e.g. `XAU_EXECUTION__ROUTE=openapi`). Risk settings cannot.
 - `env: live` raises `LiveNotApproved` unless `i_approve_live=True` (CLI `--i-approve-live` plus a human).
-- `execution.route: fix | openapi` (default `fix`, ADR-006).
+- `execution.route`: `openapi` (default). `fix` fails validation (ADR-009).
 - Secrets are **not** part of config: transports load `CTRADER_*` / `FIX_*` from `.env.demo` at runtime and never log them.

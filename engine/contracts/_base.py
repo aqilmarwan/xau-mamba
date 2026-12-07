@@ -54,7 +54,7 @@ class OrderType(StrEnum):
 
 
 class ExecutionRoute(StrEnum):
-    """Which transport carries order actions (ADR-006)."""
+    """Which transport carries order actions. Only OPENAPI is allowed (ADR-009)."""
 
     FIX = "fix"
     OPENAPI = "openapi"

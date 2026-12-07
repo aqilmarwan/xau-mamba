@@ -6,7 +6,7 @@ symbol: XAUUSD
 timeframes: [5s, 15s, 1m]
 
 execution:
-  route: fix                   # fix | openapi (ADR-006). openapi only once the Open API app is approved
+  route: openapi               # openapi (ADR-009). `fix` is refused by pre-flight: FIX cannot attach SL/TP
 
 openapi:
   host_demo: demo.ctraderapi.com
@@ -18,7 +18,7 @@ openapi:
   historical_rate_limit_per_s: 5
 
 fix:
-  # Host, ports and comp ids come from .env.demo (FIX_* keys).
+  # QUOTE session only (ADR-009). Host, ports and comp ids come from .env.demo (FIX_* keys).
   heartbeat_s: 30
   request_timeout_s: 5
   rate_limit_per_s: 50

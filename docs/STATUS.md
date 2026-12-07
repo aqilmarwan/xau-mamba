@@ -2,8 +2,9 @@
 
 Each agent edits **only its own section**. Format: `STATE: task`, then bullet notes. States: `IDLE`, `IN PROGRESS`, `BLOCKED`, `DONE`.
 
-> **PIVOT 2026-12-07 (ADR-006): hybrid gateway.** Open API is READ-ONLY (spec, leverage, commission, schedule, spots, account state, ExpectedMargin, history). **All order actions go over cTrader FIX 4.4 (SSL, TRADE session; QUOTE session only if measured better).** `execution.route: fix | openapi`, default `fix`. FIX credentials are `FIX_*` keys in `.env.demo`, loaded by code at runtime only.
-> Task changes: T0.1b CANCELLED. **T0.1c FIX spike = priority.** T1.1 covers both transports (Open API read-only client + FIX session layer). T2.1 executes via FIX (`ClOrdID = client_order_id`, never resend without reconcile). **qa-verifier:** T1.18 fake broker must also simulate FIX (sequence gaps, ResendRequest, session drop, delayed ExecutionReports, separate SL/TP orders); T2.9 gains FIX fault cases. If FIX can't attach SL/TP at placement, T2.1 is blocked on a human-approved protection procedure.
+> **ROUTE DECISION 2026-12-07 (ADR-009, human):** orders execute over the **Open API** with a trading-scope token, SL+TP attached at placement (BRIEF §5 unchanged). **FIX is NOT used for orders**; the FIX QUOTE session may supply prices only if T0.1c measures it better than Open API spots. `execution.route: openapi` (default; `fix` is refused). History: ADR-006 (hybrid FIX pivot) → findings §1 (FIX can't attach SL/TP, has no account data) → ADR-008 rejected → ADR-009.
+> **Blockers (human):** Open API app not yet active (`CH_CLIENT_AUTH_FAILURE`), so no engine demo trading until it is; FIX_* keys are not in `.env.demo` (needed only for the optional QUOTE measurement).
+> Task changes: T0.1c reduced (FIX login, RTT, QUOTE vs spots, `sltp-a` doc confirmation on a non-filling order; `sltp-b` CANCELLED). T1.1 = Open API transport with vendored protos (ADR-007), plus a FIX QUOTE session only if T0.1c justifies it. **qa-verifier:** the fake broker simulates the Open API (execution events, reconnect, duplicate/out-of-order events, token expiry); FIX simulation is needed only if the QUOTE session is adopted.
 
 ## Wave plan
 
@@ -15,9 +16,9 @@ Each agent edits **only its own section**. Format: `STATE: task`, then bullet no
 | **3** | Demo forward test | Everyone fixes their own modules; quant-research: weekly live-vs-backtest comparison; qa-verifier: runbook and go-live checklist | ≥ 2–4 weeks on demo; checklist filled in → **human decides on live** |
 
 ## lead
-BLOCKED: Wave 0 exit, waiting on the HUMAN
+IN PROGRESS: Wave 0 exit (route decided: ADR-009)
 - (1) FIX_* keys missing from .env.demo, so T0.1c can't run. (2) Open API app not active (CH_CLIENT_AUTH_FAILURE "OA client is not in active state"), so T0.1a can't run: no spec/leverage/commission/account state.
-- Decision needed from the human: wait for Spotware activation vs a human-entered interim symbol spec.
+- Human decided Open API execution (ADR-009). Remaining for exit: commit broker-connectivity's T0 work after its lint fix, then freeze CONTRACTS.
 - Pivot applied (ADR-006).
 - DONE T0.3 scaffold (pyproject + uv.lock, package layout, ruff/mypy strict/pytest with `demo` marker).
 - DONE T0.4 contracts in `engine/contracts/` (DRAFT, mirrors docs/CONTRACTS.md; JSON round-trip tests).
@@ -26,13 +27,16 @@ BLOCKED: Wave 0 exit, waiting on the HUMAN
 - Next: apply connectivity findings → freeze CONTRACTS (ADR) → Wave 0 report.
 
 ## broker-connectivity
-BLOCKED: T0.1c FIX spike + T0.1a Open API spike (credentials / app activation; lead notified)
-- `.env.demo` has no `FIX_*` keys. Expected: FIX_HOST, FIX_QUOTE_PORT, FIX_TRADE_PORT, FIX_SENDER_COMP_ID, FIX_USERNAME, FIX_PASSWORD (+ optional FIX_TARGET_COMP_ID, FIX_{QUOTE,TRADE}_SENDER_SUB_ID). `CTRADER_ACCOUNT_ID` is not an integer (must be ctidTraderAccountId).
-- Open API app auth fails on demo: `CH_CLIENT_AUTH_FAILURE: OA client is not in active state` -> no account-level reads until Spotware activates the app.
-- Measured without auth: Open API RTT p50 189 / p95 195 / p99 198 ms (n=300, ProtoOAVersionReq). Unauthorised sockets are closed after 30 s.
-- Docs finding: cTrader FIX NewOrderSingle has NO SL/TP tags (1000-1006 only on ExecutionReport/PositionReport). Demo test pending FIX creds.
-- Ready to run: `scripts/spike_fix.py`, `scripts/spike_openapi.py`. Added `engine/auth/credentials.py`, `engine/transport/openapi_pb.py` (+ unit tests).
-- Draft: `docs/findings/connectivity.md`.
+IDLE (T0.2 written; T0.1a/T0.1c demo runs BLOCKED on credentials and Open API app activation, lead notified)
+- T0.2: `docs/findings/connectivity.md` written. Demo-dependent parts are marked PENDING. §10 covers what FIX alone can and cannot provide (human decision input). §1 gives the SL/TP answer (docs: not attachable on FIX NewOrderSingle; demo confirmation pending).
+- Blockers: the last load failed with `missing key CTRADER_ENV` (after the 15:52 edit) and `missing key FIX_HOST`. The Open API app is inactive (`CH_CLIENT_AUTH_FAILURE`).
+- Verified on demo: Open API framing and `clientMsgId` correlation, ProtoOAVersionReq (v102) before auth, RTT p50/p95/p99 189/195/198 ms (n=300), unauthorised sockets dropped after 30 s.
+- Spike scripts ready to run: `scripts/spike_fix.py`, `scripts/spike_openapi.py` (both refuse unless CTRADER_ENV=demo).
+- Written ahead of Wave 1, for the lead to review when Wave 1 opens (left as is):
+  - `engine/auth/credentials.py`: runtime loader, SecretStr, demo guards, `require_demo_env`
+  - `engine/transport/openapi_pb.py`: `_pb2` import shim, no Twisted
+  - `tests/unit/auth/test_credentials.py`, `tests/unit/transport/test_openapi_pb.py`
+- `make verify` green (110 passed).
 
 ## risk-engine
 IDLE
