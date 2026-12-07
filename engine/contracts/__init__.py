@@ -4,6 +4,7 @@ from engine.contracts._base import Contract, Dec, ExecutionRoute, OrderType, Sid
 from engine.contracts.account import (
     AccountState,
     ClosedTrade,
+    Deal,
     Position,
     PositionsSnapshot,
     WorkingOrder,
@@ -47,6 +48,7 @@ __all__ = [
     "ConnectionState",
     "ConnectionStatus",
     "Contract",
+    "Deal",
     "Dec",
     "ExecutionReport",
     "ExecutionRoute",

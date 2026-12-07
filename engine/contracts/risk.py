@@ -26,6 +26,7 @@ class RiskEventKind(StrEnum):
     KILL_SWITCH = "KILL_SWITCH"
     ORDER_REJECTED = "ORDER_REJECTED"
     UNPROTECTED_POSITION = "UNPROTECTED_POSITION"  # additive (ADR-006)
+    GATE_NOT_SEEDED = "GATE_NOT_SEEDED"  # additive (ADR-015): no backtest seed, shadow only
 
 
 class Severity(StrEnum):

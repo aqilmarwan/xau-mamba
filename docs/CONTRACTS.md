@@ -58,6 +58,10 @@ class ClosedTrade:
     position_id: int; strategy_id: str | None; side: Side; lots: Dec; entry: Dec; exit: Dec
     pnl_gross: Dec; costs: Dec            # commission + swap; spread is inside entry/exit
     pnl_net: Dec; opened_ts_ns: TsNs; closed_ts_ns: TsNs
+class Deal:                               # one broker execution (ADR-017)
+    deal_id: int; order_id: int; position_id: int; label: str | None
+    side: Side; lots: Dec; price: Dec; ts_ns: TsNs; commission: Dec
+    closes_position: bool; gross_pnl: Dec | None = None; swap: Dec | None = None
 class PositionsSnapshot:                  # payload of the `positions` topic
     ts_ns: TsNs; positions: list[Position]; working_orders: list[WorkingOrder]
 ```
@@ -103,6 +107,7 @@ class RiskEventKind(StrEnum):
     SPREAD_BLOCK, SESSION_BLOCK, NEWS_BLOCK, STALE_DATA, DISCONNECTED, RECONCILE_MISMATCH,
     KILL_SWITCH, ORDER_REJECTED,
     UNPROTECTED_POSITION                  # additive (ADR-006): a position without SL and/or TP
+    GATE_NOT_SEEDED                       # additive (ADR-015): no backtest seed; signals are shadow
 class Severity(StrEnum): info, warn, critical
 class RiskEvent:  kind: RiskEventKind; severity: Severity; ts_ns: TsNs; message: str
 class RiskActionKind(StrEnum): CLOSE_POSITION, CLOSE_ALL, CANCEL_ALL, BLOCK_ENTRIES,
@@ -126,6 +131,8 @@ class BrokerGateway(Protocol):            # ONE implementation (ADR-009): Open A
     async def close_position(self, position_id: int, lots: Decimal | None = None) -> None
     async def amend_sltp(self, position_id: int, sl: Decimal, tp: Decimal) -> None
     async def reconcile(self) -> tuple[list[Position], list[WorkingOrder]]
+    async def deals_since(self, ts_ns: int) -> list[Deal]   # ADR-017: chronological, for
+                                          # resolving unknown outcomes after an outage
     def events(self) -> AsyncIterator[ExecutionReport | AccountState]
     # Errors (ADR-014): gateway methods raise the types in engine/transport/errors.py
     # (BrokerError base): NotConnected (raised before anything is sent), ConnectionLost and

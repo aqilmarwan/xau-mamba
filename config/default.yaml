@@ -76,4 +76,14 @@ strategies:
       cooldown_bars: 8
       max_gap_s: 120
 
+preflight:                     # BRIEF §11 startup checks
+  max_clock_skew_s: 2.0        # |broker tick time - local receive time|; larger -> no trading
+  first_tick_timeout_s: 30
+
+runtime:
+  loop_timer_s: 1.0            # check_limits runs at least this often, even with no ticks
+  margin_refresh_s: 5          # ExpectedMargin cache
+  margin_max_age_s: 60         # older margin quote -> entries skipped (fail closed)
+  spec_refresh_s: 300          # re-read symbol spec (DST, holidays, leverage)
+
 display_tz: Asia/Kuala_Lumpur

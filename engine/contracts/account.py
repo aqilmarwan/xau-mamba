@@ -69,6 +69,25 @@ class ClosedTrade(Contract):
     closed_ts_ns: TsNs
 
 
+class Deal(Contract):
+    """One broker execution (Open API ProtoOADeal), additive ADR-017. Used to resolve an
+    order whose outcome is unknown after an outage, including a trade that both opened
+    and closed while disconnected (execution review X-1)."""
+
+    deal_id: int
+    order_id: int
+    position_id: int
+    label: str | None  # the order/position label (OrderIntent.label) when the broker has it
+    side: Side
+    lots: Dec  # filled volume of this deal
+    price: Dec  # execution price
+    ts_ns: TsNs  # execution time
+    commission: Dec  # USD, this deal (negative = charged)
+    closes_position: bool  # True if this deal (partly) closed position_id
+    gross_pnl: Dec | None = None  # USD, closing deals only
+    swap: Dec | None = None  # USD, closing deals only
+
+
 class PositionsSnapshot(Contract):
     """Payload of the ``positions`` bus topic."""
 

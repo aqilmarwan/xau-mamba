@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Sequence
 from decimal import Decimal
 from typing import Protocol, runtime_checkable
 
-from engine.contracts.account import AccountState, ClosedTrade, Position, WorkingOrder
+from engine.contracts.account import AccountState, ClosedTrade, Deal, Position, WorkingOrder
 from engine.contracts.market import Bar, MarketState, SymbolSpec, Tick
 from engine.contracts.orders import ExecutionReport, OrderIntent, RiskDecision, Signal
 from engine.contracts.risk import RiskAction, RiskEvent
@@ -27,6 +27,7 @@ class BrokerGateway(Protocol):
     async def close_position(self, position_id: int, lots: Decimal | None = None) -> None: ...
     async def amend_sltp(self, position_id: int, sl: Decimal, tp: Decimal) -> None: ...
     async def reconcile(self) -> tuple[list[Position], list[WorkingOrder]]: ...
+    async def deals_since(self, ts_ns: int) -> list[Deal]: ...  # ADR-017, chronological
     def events(self) -> AsyncIterator[ExecutionReport | AccountState]: ...
 
 

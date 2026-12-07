@@ -220,6 +220,20 @@ class BacktestConfig(_Frozen):
     broker_stop_out_pct: Decimal = Field(default=Decimal(50), gt=0)
 
 
+class PreflightConfig(_Frozen):
+    """Startup checks (BRIEF §11)."""
+
+    max_clock_skew_s: float = Field(default=2.0, gt=0)  # |broker tick time - local time|
+    first_tick_timeout_s: float = Field(default=30.0, gt=0)
+
+
+class EngineRuntimeConfig(_Frozen):
+    loop_timer_s: float = Field(default=1.0, gt=0)  # drives check_limits with no ticks
+    margin_refresh_s: float = Field(default=5.0, gt=0)  # ExpectedMargin cache refresh
+    margin_max_age_s: float = Field(default=60.0, gt=0)  # older -> fail closed (0)
+    spec_refresh_s: float = Field(default=300.0, gt=0)  # DST / holiday / leverage changes
+
+
 class StrategyConfig(_Frozen):
     enabled: bool
     params: dict[str, Any] = Field(default_factory=dict)
@@ -280,6 +294,8 @@ class EngineConfig(BaseSettings):
     backtest: BacktestConfig
     strategies: dict[str, StrategyConfig]
     display_tz: str
+    preflight: PreflightConfig = PreflightConfig()
+    runtime: EngineRuntimeConfig = EngineRuntimeConfig()
 
 
 class LiveNotApproved(RuntimeError):
