@@ -18,6 +18,11 @@ Gate: a strategy is enabled only while it has at least ``min_trades`` trades in 
 Undefined Sharpe (fewer than 2 trades, or zero dispersion) means disabled (fail closed).
 Trades with ``strategy_id is None`` cannot be attributed and are ignored.
 
+Seeds (ADR-015): ``seed()`` adds backtest out-of-sample trades, flagged as seeds; ``update()``
+adds real demo/live trades. Seeds must come first (``seed`` refuses once a strategy has a real
+trade), so real trades push them out of the window oldest-first. ``GateStatus.seeded_trades``
+counts the seeds still in the window.
+
 Allocation: enabled strategies are ranked by Sharpe (desc, then id); with one direction
 and concentration, only the top-ranked strategy owns the margin budget, so only its
 signals may execute (``may_execute``).
@@ -69,33 +74,41 @@ class SharpeGateImpl:
     def __init__(self, config: GateConfig, strategy_ids: Iterable[str] = ()) -> None:
         self._cfg = config
         self._threshold = config.sharpe_threshold
-        self._windows: dict[str, deque[Decimal]] = {}
+        # per strategy: (net per-notional return, is_seed), oldest first
+        self._windows: dict[str, deque[tuple[Decimal, bool]]] = {}
         for sid in strategy_ids:
             self._window(sid)
 
-    def _window(self, strategy_id: str) -> deque[Decimal]:
+    def _window(self, strategy_id: str) -> deque[tuple[Decimal, bool]]:
         w = self._windows.get(strategy_id)
         if w is None:
             w = deque(maxlen=self._cfg.window_trades)
             self._windows[strategy_id] = w
         return w
 
-    # ------------------------------------------------------------------ protocol
+    def _returns(self, strategy_id: str) -> list[Decimal] | None:
+        w = self._windows.get(strategy_id)
+        return None if w is None else [r for r, _ in w]
 
-    def update(self, trade: ClosedTrade) -> None:
-        """Add one closed trade (live, demo, or seeded from a recent backtest)."""
+    def _add(self, trade: ClosedTrade, *, is_seed: bool) -> None:
         if trade.strategy_id is None:
             return
         r = per_trade_return(trade)
         if r is None:
             return
-        self._window(trade.strategy_id).append(r)
+        self._window(trade.strategy_id).append((r, is_seed))
+
+    # ------------------------------------------------------------------ protocol
+
+    def update(self, trade: ClosedTrade) -> None:
+        """Add one real closed trade (demo or live)."""
+        self._add(trade, is_seed=False)
 
     def is_enabled(self, strategy_id: str) -> bool:
         w = self._windows.get(strategy_id)
         if w is None or len(w) < self._cfg.min_trades:
             return False
-        s = rolling_sharpe(w)
+        s = rolling_sharpe(r for r, _ in w)
         return s is not None and s >= self._threshold
 
     def ranking(self) -> list[tuple[str, float]]:
@@ -103,7 +116,7 @@ class SharpeGateImpl:
         ranked: list[tuple[str, Decimal]] = []
         for sid in sorted(self._windows):
             if self.is_enabled(sid):
-                s = rolling_sharpe(self._windows[sid])
+                s = rolling_sharpe(r for r, _ in self._windows[sid])
                 if s is not None:
                     ranked.append((sid, s))
         ranked.sort(key=lambda x: (-x[1], x[0]))
@@ -112,13 +125,28 @@ class SharpeGateImpl:
     # ------------------------------------------------------------------ helpers
 
     def seed(self, trades: Iterable[ClosedTrade]) -> None:
-        """Seed from a recent backtest (oldest first)."""
+        """Seed from backtest out-of-sample trades, oldest first (ADR-015). Call at startup,
+        before ``update`` replays any real trade of the same strategy; otherwise seeds would
+        sit newer than real trades and outlive them in the window, so this raises."""
         for t in trades:
-            self.update(t)
+            if t.strategy_id is not None and self.real_trades(t.strategy_id) > 0:
+                raise ValueError(
+                    f"seed() after real trades for {t.strategy_id!r}: seed before update()"
+                )
+            self._add(t, is_seed=True)
 
     def sharpe(self, strategy_id: str) -> Decimal | None:
+        rs = self._returns(strategy_id)
+        return None if rs is None else rolling_sharpe(rs)
+
+    def seeded_trades(self, strategy_id: str) -> int:
+        """Backtest seeds still in the rolling window."""
         w = self._windows.get(strategy_id)
-        return None if w is None else rolling_sharpe(w)
+        return 0 if w is None else sum(1 for _, is_seed in w if is_seed)
+
+    def real_trades(self, strategy_id: str) -> int:
+        """Real demo/live trades in the rolling window."""
+        return self.n_trades(strategy_id) - self.seeded_trades(strategy_id)
 
     def n_trades(self, strategy_id: str) -> int:
         w = self._windows.get(strategy_id)
@@ -150,4 +178,5 @@ class SharpeGateImpl:
             min_trades=self._cfg.min_trades,
             rank=ranks.get(strategy_id),
             ts_ns=ts_ns,
+            seeded_trades=self.seeded_trades(strategy_id),
         )

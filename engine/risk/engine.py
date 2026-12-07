@@ -15,8 +15,9 @@ holds only state derived from its own inputs:
   as one new order).
 * the latest ``SymbolSpec`` (constructor, ``update_spec`` and every ``evaluate``), so that
   ``check_limits`` can apply schedule-based rules.
-* the last ``check_limits`` time: ``evaluate`` fails closed when limits have not been
-  checked within ``stale_after_seconds`` (a wiring fail-safe).
+* the time of the last *completed* ``check_limits`` call: ``evaluate`` fails closed when
+  limits have not been checked within ``stale_after_seconds`` (a wiring fail-safe). A call
+  that raises part-way does not count.
 * the set of currently active conditions, so events are edge-triggered.
 
 Semantics of ``check_limits`` output:
@@ -192,8 +193,12 @@ class DefaultRiskEngine:
             filters.check_connected(market),
             filters.check_stale(market, now_ns, f.stale_after_seconds),
             filters.check_spread(market, f.max_spread),
-            filters.check_daily_break(spec.schedule, now_ns, f.daily_break_buffer_minutes),
-            filters.check_weekend(spec.schedule, now_ns, f.friday_flatten_minutes_before_close),
+            filters.check_daily_break(
+                spec.schedule, now_ns, f.daily_break_buffer_minutes, spec.holidays
+            ),
+            filters.check_weekend(
+                spec.schedule, now_ns, f.friday_flatten_minutes_before_close, spec.holidays
+            ),
             filters.check_news(self._news, now_ns, f.news_buffer_minutes),
         ]
         entry = checks.entry_price(signal, tick)
@@ -278,13 +283,13 @@ class DefaultRiskEngine:
     ) -> tuple[list[RiskEvent], list[RiskAction]]:
         """Continuous limit monitoring. Call on every account/positions/tick update and
         before every ``evaluate``. See the module docstring for event/action semantics."""
-        self._last_limits_ns = now_ns
         cfg = self._cfg
         lim = cfg.limits
         f = cfg.filters
         # Until a spec is known, the schedule is treated as empty: "market never open"
         # blocks entries (fail closed) and the day lock falls back to 00:00 UTC.
         schedule = self._spec.schedule if self._spec is not None else []
+        holidays = self._spec.holidays if self._spec is not None else []
         out = _Collector(now_ns)
 
         # 1. kill triggers (latched)
@@ -302,6 +307,7 @@ class DefaultRiskEngine:
         if self._killed:
             out.action(RiskActionKind.KILL, f"kill switch active: {self._kill_reason}")
             self._active = {"killed"}
+            self._last_limits_ns = now_ns  # only a completed call counts as fresh
             return out.result()
 
         active: set[str] = set()
@@ -397,7 +403,7 @@ class DefaultRiskEngine:
             active.add("spread")
             self._edge(out, "spread", RiskEventKind.SPREAD_BLOCK, Severity.INFO, spread.reason)
             block.append("spread")
-        brk = filters.check_daily_break(schedule, now_ns, f.daily_break_buffer_minutes)
+        brk = filters.check_daily_break(schedule, now_ns, f.daily_break_buffer_minutes, holidays)
         if not brk.passed:
             active.add("session")
             msg = brk.reason if self._spec is not None else "block: symbol spec not known yet"
@@ -422,6 +428,19 @@ class DefaultRiskEngine:
             self._edge(out, key, RiskEventKind.SESSION_BLOCK, Severity.WARN, msg)
             self._flatten(out, positions, working_orders, msg)
             block.append("pre-weekend flatten window")
+        hol = filters.in_holiday_flatten_window(
+            holidays, now_ns, f.friday_flatten_minutes_before_close
+        )
+        if hol is not None:  # ADR-016: a holiday close is handled like the weekly close
+            key = f"holiday:{hol.start_ns}"
+            active.add(key)
+            msg = (
+                f"holiday close {filters.describe_window(hol)} in <= "
+                f"{f.friday_flatten_minutes_before_close} min: closing all positions"
+            )
+            self._edge(out, key, RiskEventKind.SESSION_BLOCK, Severity.WARN, msg)
+            self._flatten(out, positions, working_orders, msg)
+            block.append("pre-holiday flatten window")
         news = filters.in_news_window(self._news, now_ns, f.news_buffer_minutes)
         if news:
             key = "news:" + "|".join(news)
@@ -435,6 +454,7 @@ class DefaultRiskEngine:
         if block:
             out.action(RiskActionKind.BLOCK_ENTRIES, "; ".join(block))
         self._active = active
+        self._last_limits_ns = now_ns  # only a completed call counts as fresh
         return out.result()
 
     # ------------------------------------------------------------------ helpers

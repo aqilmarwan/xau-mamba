@@ -53,7 +53,7 @@ decision = eng.evaluate(signal, account, positions, spec, market, em_per_min_lot
 | A8 | Mode B (fixed fractional) | Besides risk % and the max effective leverage, Mode B also applies the **margin budget** cap, the add-on rule, max positions and same direction. `tranche_index = None`. If even the min lot exceeds the risk %, the trade is skipped. | The brief lists the cap under Mode A only. Applying it to both modes is stricter. |
 | A9 | `volume = floor_to_step(tranche_margin / expected_margin_per_min_lot) × min_lot` | Implemented as the largest multiple of `step_lots` whose **estimated** margin is ≤ the allocation (allocation = `min(tranche margin, budget − margin_used)`). The estimate is the max of the linear broker formula and a dynamic-leverage estimate from `spec.leverage_tiers`. That tier estimate applies the lowest leverage of every tier up to the total symbol notional to the whole notional, and is scaled up to match the broker's figure at the min lot. | The linear formula under-estimates margin once a bigger notional crosses into a lower-leverage tier, which would break "total margin never exceeds the budget". **[lead]:** for exactness, the caller may also re-check `ProtoOAExpectedMarginReq` for the final `lots` before sending (BRIEF §3). |
 | A10 | Daily-break buffer | Entries are blocked from N min before **every** closed period (the weekend included) until N min after it, and whenever the market is closed. An empty schedule means "never open": always blocked. | Fails closed. |
-| A11 | "Weekend: close all positions before the Friday close" | The weekend is the **longest** closed period of the weekly schedule. From `friday_flatten_minutes_before_close` before it, positions are closed (CLOSE_ALL, CANCEL_ALL) and entries are blocked. `0` disables the flatten. **DECIDED: 0 = off, confirmed by the human (ADR-013).** | The rule follows the schedule, so it's DST-safe and needs no hard-coded weekday or time. |
+| A11 | "Weekend: close all positions before the Friday close" | The weekend is the **longest** closed period of the weekly schedule. From `friday_flatten_minutes_before_close` before it, positions are closed (CLOSE_ALL, CANCEL_ALL) and entries are blocked. `0` disables the flatten. **DECIDED: 0 = off, confirmed by the human (ADR-013).** Holiday and early-close windows (`SymbolSpec.holidays`, ADR-016) are handled the same way: the market is closed during the window, entries are blocked within the daily-break buffer before and after it, and positions are flattened from `friday_flatten_minutes_before_close` before it (0 = off). | The rule follows the schedule, so it's DST-safe and needs no hard-coded weekday or time. |
 | A12 | "Option to close positions first" (break, news) | Break: CLOSE_ALL from N min before the break starts. News: CLOSE_ALL for the whole ±N window. Both are off by default (`flatten_before_*: false`), as in risk.yaml. | Being flat for the whole news window is stricter than "just before the event". |
 | A13 | News `impact` | Events of **every** impact (high and medium) cause a blackout. Windows are inclusive `[t−N, t+N]`. Overlapping windows merge naturally. | Stricter. |
 | A14 | Stale data | Blocked if `market.stale`, if there's no tick yet, or if the last tick's `recv_ts_ns` is older than `stale_after_seconds`. **Added:** the account state must also be no older than `stale_after_seconds` (check `account_fresh`). | Sizing from an old equity figure could oversize right after a loss. **[lead]:** the portfolio must refresh `AccountState.ts_ns` at least this often while the engine is running. Since review R-2, a snapshot taken before the current trading-day start also fails `account_fresh`, and it never latches a new daily lock: it still carries the previous day's `day_start_equity`. |
@@ -348,6 +348,34 @@ The full table is in `docs/reviews/risk_review.md` (Response column).
   - An opposite-side linked order is a close in flight and is never cancelled.
 - **R-2, fixed:** an account snapshot taken before the current trading-day start can't latch a new daily lock, and it fails `account_fresh`.
 - **R-6, fixed:** the streak history is capped at `max(consecutive_losses, 100)` trades.
-- **R-3, accepted:** holidays and early closes wait on a contract field (lead). The plan is in the review.
+- **R-3, fixed (ADR-016):** holiday windows are closed periods (see A11). Trading-day boundaries for the daily lock still come from the weekly schedule. During a holiday no trading happens, so a lock that releases inside the closure is equivalent to one released at the reopen.
 - **R-5, accepted:** the dynamic-leverage aggregation rule waits on demo evidence (broker-connectivity).
 - **R-4:** belongs to the lead and quant-research. The gate already provides `seed()`.
+
+## 7. Gate seeding (ADR-015)
+
+- **Seeds vs real trades:**
+  - `SharpeGateImpl.seed(trades)` adds backtest out-of-sample trades, flagged as seeds.
+  - `update(trade)` adds real demo/live trades.
+  - `seeded_trades(sid)` and `real_trades(sid)` give the split, and `GateStatus.seeded_trades` is filled by `status()`.
+- **Call order:** seeds must be added before any real trade of the same strategy, and `seed()` raises otherwise. At startup, main seeds from the latest qualifying run, then replays the stored real trades through `update()`, oldest first. Real trades then push the seeds out of the `window_trades` window, oldest first.
+
+## 8. Review of the lead's `engine/main.py` risk wiring (T2.4), 2026-12-07
+
+Reviewed read-only against §5. The findings went to the lead; main.py is the lead's file.
+
+- **H-1, HIGH: an acknowledged entry order is invisible to risk.**
+  - `OrderManager.in_flight_entries()` drops an order once the broker acknowledges it.
+  - `Portfolio.working_orders` is only replaced by reconcile snapshots, which happen on reconnect or on request.
+  - So an accepted but unfilled limit entry is passed to neither `evaluate` nor `check_limits`.
+  - A second signal then sizes tranche 1 again (BRIEF §5.1: the add-on rule, and total margin ≤ budget), and a daily lock or flatten doesn't cancel it.
+  - **Fix:** pass every non-terminal own entry order (SENT, ACCEPTED, PARTIALLY_FILLED) as a `WorkingOrder` with its real `broker_order_id` and `position_id`, de-duplicated by `client_order_id`.
+- **M-1, MEDIUM: repeated `check_limits` failures silently turn monitoring off.** The risk loop logs and continues.
+  - **Risk side, fixed here:** freshness is now recorded only when a `check_limits` call completes, so `evaluate` fails closed after a failed call. Test: `test_failed_check_limits_does_not_count_as_fresh`.
+  - **main side:** escalate when there has been no successful `check_limits` for a few timer periods: a critical alert, and the kill switch, since the §5 controls are offline.
+- **L-1, LOW:** `_run_limits` skips `check_limits` until the first `AccountState` arrives, so stale-data and disconnect alerts can't fire before that. Alert if no account has arrived some seconds after the session is ready.
+- **L-2, LOW:** the gate replays the DB query inside the per-strategy loop (hoist it). `SharpeGateImpl.update` doesn't de-duplicate, so it relies on ADR-012's one `trade.closed` per position.
+- **Accepted deviations from §5:**
+  - (a) BLOCK_ENTRIES is not forwarded.
+  - (b) Actions are published only when the set changes. A margin-close reason contains the P&L, so it is re-published every call while active; that's harmless.
+  - (c) `connected = session.ready`. `Portfolio.apply_snapshot` adopts the broker's truth, so §5.5's "no open RECONCILE_MISMATCH" clause isn't needed.

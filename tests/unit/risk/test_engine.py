@@ -129,3 +129,24 @@ def test_engine_without_spec_fails_closed_until_spec_known() -> None:
     d = e.evaluate(signal(), account(), [], spec(), market(), EM_MIN, NOW)
     assert d.approved, d.reasons
     assert e.check_limits(account(), [], [position()], market(), NOW + S) == ([], [])
+
+
+def test_failed_check_limits_does_not_count_as_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If check_limits raises part-way (bad input, bug), evaluate must still fail closed on
+    limits_fresh: freshness is recorded only when a check_limits call completes."""
+    import engine.risk.engine as eng_mod
+
+    e = engine()
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("margin guard exploded")
+
+    monkeypatch.setattr(eng_mod, "margin_guard", boom)
+    with pytest.raises(RuntimeError, match="exploded"):
+        e.check_limits(account(), [], [], market(), NOW)
+    d = e.evaluate(signal(), account(), [], spec(), market(), EM_MIN, NOW)
+    assert d.checks["limits_fresh"] is False
+    assert "block: check_limits has not run yet" in d.reasons
+    monkeypatch.undo()
+    fresh(e)
+    assert e.evaluate(signal(), account(), [], spec(), market(), EM_MIN, NOW).approved

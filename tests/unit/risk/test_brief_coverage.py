@@ -128,6 +128,12 @@ BRIEF_5_RULES: dict[str, list[tuple[str, str]]] = {
     ],
     "5.4 weekend: close all before the Friday close": [
         (FILTERS, "test_entries_blocked_and_positions_flattened_before_friday_close"),
+        (FILTERS, "test_holiday_close_flattens_like_the_weekly_close"),  # ADR-016
+    ],
+    "5.4 holidays / early closes treated as closed (ADR-016)": [
+        (FILTERS, "test_holiday_window_is_market_closed_with_buffers"),
+        (FILTERS, "test_overlapping_holiday_windows_block_continuously"),
+        (FILTERS, "test_evaluate_blocks_entries_on_a_holiday_from_the_spec"),
     ],
     "5.4 stale data: no new orders, alert": [
         (FILTERS, "test_stale_data_blocks_new_orders"),
@@ -144,6 +150,11 @@ BRIEF_5_RULES: dict[str, list[tuple[str, str]]] = {
         (GATE, "test_disabled_until_min_trades"),
         (GATE, "test_threshold_is_inclusive"),
         (GATE, "test_enabled_implies_min_trades_and_threshold"),
+    ],
+    "5.5 optionally seeded from recent backtest (ADR-015)": [
+        (GATE, "test_seed_from_backtest_enables_the_gate"),
+        (GATE, "test_seeded_trades_counted_and_pushed_out_by_real_trades"),
+        (GATE, "test_seed_after_real_trades_is_refused"),
     ],
     "5.5 otherwise shadow signals": [
         (GATE, "test_disabled_below_threshold_and_shadow_signals"),

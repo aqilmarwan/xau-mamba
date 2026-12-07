@@ -27,7 +27,7 @@ from functools import lru_cache
 from itertools import pairwise
 
 from engine.config import NewsEvent
-from engine.contracts import AccountState, MarketState, SessionInterval
+from engine.contracts import AccountState, ClosedWindow, MarketState, SessionInterval
 from engine.risk._common import NS_PER_DAY, NS_PER_MIN, NS_PER_S, CheckResult, fmt_ts, fmt_week_s
 
 __all__ = [
@@ -47,8 +47,11 @@ __all__ = [
     "closed_gaps",
     "compile_schedule",
     "current_spread",
+    "describe_window",
     "fmt_ts",
+    "holiday_window_at",
     "in_break_flatten_window",
+    "in_holiday_flatten_window",
     "in_news_window",
     "in_weekend_flatten_window",
     "news_event_ns",
@@ -204,13 +207,28 @@ def trading_day_start_ns(schedule: Sequence[SessionInterval], t_ns: int) -> int:
 
 
 def check_daily_break(
-    schedule: Sequence[SessionInterval], now_ns: int, buffer_minutes: int
+    schedule: Sequence[SessionInterval],
+    now_ns: int,
+    buffer_minutes: int,
+    holidays: Sequence[ClosedWindow] = (),
 ) -> CheckResult:
+    """Blocked while the market is closed (weekly gaps and ADR-016 holiday windows) and
+    within ``buffer_minutes`` before and after every closure."""
     name = "daily_break"
     cs = compile_schedule(schedule)
     if cs.never_open:
         return CheckResult(name, False, "block: empty trading schedule (market never open)")
     buf = buffer_minutes * NS_PER_MIN
+    h = holiday_window_at(holidays, now_ns, before_ns=buf, after_ns=buf)
+    if h is not None:
+        if h.start_ns <= now_ns < h.end_ns:
+            return CheckResult(name, False, f"block: market closed ({describe_window(h)})")
+        when = "before" if now_ns < h.start_ns else "after"
+        return CheckResult(
+            name,
+            False,
+            f"block: {when} {describe_window(h)} (buffer {buffer_minutes} min)",
+        )
     for start, end, g in _windows(cs.gaps, now_ns, (-1, 0, 1)):
         if start - buf > now_ns:
             break  # every later window starts later still
@@ -264,9 +282,44 @@ def in_weekend_flatten_window(
     return None
 
 
+def describe_window(w: ClosedWindow) -> str:
+    return f"{w.name} {fmt_ts(w.start_ns)} - {fmt_ts(w.end_ns)}"
+
+
+def holiday_window_at(
+    holidays: Sequence[ClosedWindow], now_ns: int, *, before_ns: int = 0, after_ns: int = 0
+) -> ClosedWindow | None:
+    """The earliest-starting holiday window with ``start - before <= now < end + after``."""
+    hits = [h for h in holidays if h.start_ns - before_ns <= now_ns < h.end_ns + after_ns]
+    return min(hits, key=lambda h: (h.start_ns, h.end_ns)) if hits else None
+
+
+def in_holiday_flatten_window(
+    holidays: Sequence[ClosedWindow], now_ns: int, minutes_before: int
+) -> ClosedWindow | None:
+    """A holiday window starting within ``minutes_before`` after ``now`` (ADR-016: like the
+    weekly close; ``0`` disables the flatten, ADR-013)."""
+    if minutes_before <= 0:
+        return None
+    win = minutes_before * NS_PER_MIN
+    hits = [h for h in holidays if h.start_ns - win <= now_ns < h.start_ns]
+    return min(hits, key=lambda h: (h.start_ns, h.end_ns)) if hits else None
+
+
 def check_weekend(
-    schedule: Sequence[SessionInterval], now_ns: int, minutes_before: int
+    schedule: Sequence[SessionInterval],
+    now_ns: int,
+    minutes_before: int,
+    holidays: Sequence[ClosedWindow] = (),
 ) -> CheckResult:
+    """Pre-close flatten window of the weekly close and of every holiday window (ADR-016)."""
+    h = in_holiday_flatten_window(holidays, now_ns, minutes_before)
+    if h is not None:
+        return CheckResult(
+            "weekend_close",
+            False,
+            f"block: within {minutes_before} min of holiday close {describe_window(h)}",
+        )
     wk = in_weekend_flatten_window(schedule, now_ns, minutes_before)
     if wk is not None:
         return CheckResult(

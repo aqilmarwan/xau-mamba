@@ -7,7 +7,7 @@ from decimal import Decimal as D
 import pytest
 
 from engine.config import NewsCalendar
-from engine.contracts import RiskActionKind, RiskEventKind, SessionInterval
+from engine.contracts import ClosedWindow, RiskActionKind, RiskEventKind, SessionInterval
 from engine.risk import filters
 from engine.risk.filters import (
     WEEK_S,
@@ -387,3 +387,93 @@ def test_trading_day_start_is_previous_reopen_after_daily_break() -> None:
     )
     full = [SessionInterval(start_s=0, end_s=WEEK_S)]
     assert trading_day_start_ns(full, NOW) == ts(2026, 12, 9)
+
+
+# ------------------------------------------------------------------ holidays (ADR-016)
+
+
+XMAS_EVE = ClosedWindow(
+    name="Christmas Eve early close", start_ns=ts(2026, 12, 24, 18), end_ns=ts(2026, 12, 24, 22)
+)
+XMAS = ClosedWindow(name="Christmas", start_ns=ts(2026, 12, 24, 23), end_ns=ts(2026, 12, 25, 22))
+HOLIDAYS = [XMAS, XMAS_EVE]  # unsorted on purpose
+
+
+def test_holiday_window_is_market_closed_with_buffers() -> None:
+    from engine.risk.filters import check_daily_break as cdb
+
+    assert cdb(WINTER, ts(2026, 12, 24, 17, 49), 10, HOLIDAYS).passed
+    r = cdb(WINTER, ts(2026, 12, 24, 17, 55), 10, HOLIDAYS)
+    assert r.reason == (
+        "block: before Christmas Eve early close Thu 2026-12-24 18:00 UTC - "
+        "Thu 2026-12-24 22:00 UTC (buffer 10 min)"
+    )
+    r = cdb(WINTER, ts(2026, 12, 24, 19), 10, HOLIDAYS)
+    assert r.reason.startswith("block: market closed (Christmas Eve early close")
+    # Christmas Day (weekly schedule alone says open): closed
+    r = cdb(WINTER, ts(2026, 12, 25, 12), 10, HOLIDAYS)
+    assert r.reason.startswith("block: market closed (Christmas Thu 2026-12-24 23:00 UTC")
+    assert cdb(WINTER, ts(2026, 12, 25, 12), 10).passed  # without holidays: open
+    # after a holiday that ends mid-session: buffer, then open
+    mid = ClosedWindow(name="half day", start_ns=ts(2026, 12, 9, 10), end_ns=ts(2026, 12, 9, 14))
+    assert not cdb(WINTER, ts(2026, 12, 9, 14, 9), 10, [mid]).passed
+    assert cdb(WINTER, ts(2026, 12, 9, 14, 10), 10, [mid]).passed
+
+
+def test_holiday_close_flattens_like_the_weekly_close() -> None:
+    mid = ClosedWindow(name="half day", start_ns=ts(2026, 12, 9, 14), end_ns=ts(2026, 12, 9, 20))
+    assert check_weekend(WINTER, ts(2026, 12, 9, 13, 29), 30, [mid]).passed
+    r = check_weekend(WINTER, ts(2026, 12, 9, 13, 30), 30, [mid])
+    assert r.reason == (
+        "block: within 30 min of holiday close half day Wed 2026-12-09 14:00 UTC - "
+        "Wed 2026-12-09 20:00 UTC"
+    )
+    # 0 = off (ADR-013): no flatten window, but the break buffer still blocks entries
+    assert check_weekend(WINTER, ts(2026, 12, 9, 13, 55), 0, [mid]).passed
+    assert not check_daily_break(WINTER, ts(2026, 12, 9, 13, 55), 10, [mid]).passed
+
+    s = spec(holidays=[mid])
+    e = engine(symbol=s)
+    t = ts(2026, 12, 9, 13, 40)
+    mkt = market(last_tick=tick(at=t))
+    ev, acts = e.check_limits(
+        account(ts_ns=t), [], [position()], mkt, t, working_orders=[working()]
+    )
+    assert [x.kind for x in ev] == [RiskEventKind.SESSION_BLOCK]
+    assert ev[0].message.startswith("holiday close half day Wed 2026-12-09 14:00 UTC")
+    assert [a.kind for a in acts] == [
+        RiskActionKind.CANCEL_ALL,
+        RiskActionKind.CLOSE_ALL,
+        RiskActionKind.BLOCK_ENTRIES,
+    ]
+    ev2, _ = e.check_limits(account(ts_ns=t + S), [], [position()], mkt, t + S)
+    assert ev2 == []  # edge-triggered
+    off = engine(cfg(filters={"friday_flatten_minutes_before_close": 0}), symbol=s)
+    _, acts = off.check_limits(account(ts_ns=t), [], [position()], mkt, t)
+    assert RiskActionKind.CLOSE_ALL not in [a.kind for a in acts]
+
+
+def test_overlapping_holiday_windows_block_continuously() -> None:
+    a = ClosedWindow(name="A", start_ns=ts(2026, 12, 9, 10), end_ns=ts(2026, 12, 9, 13))
+    b = ClosedWindow(name="B", start_ns=ts(2026, 12, 9, 12), end_ns=ts(2026, 12, 9, 15))
+    for m in range(9 * 60 + 50, 15 * 60 + 10):
+        t = ts(2026, 12, 9) + m * MIN
+        assert not check_daily_break(WINTER, t, 10, [b, a]).passed
+    assert check_daily_break(WINTER, ts(2026, 12, 9, 15, 10), 10, [a, b]).passed
+    # the earliest-starting window is reported
+    assert "(A " in check_daily_break(WINTER, ts(2026, 12, 9, 12, 30), 10, [b, a]).reason
+
+
+def test_evaluate_blocks_entries_on_a_holiday_from_the_spec() -> None:
+    s = spec(holidays=HOLIDAYS)
+    t = ts(2026, 12, 25, 12)
+    e = engine(symbol=s)
+    acct = account(ts_ns=t)
+    mkt = market(last_tick=tick(at=t))
+    fresh(e, acct, now=t, mkt=mkt)
+    d = e.evaluate(signal(), acct, [], s, mkt, EM_MIN, t)
+    assert not d.approved
+    assert d.checks["daily_break"] is False
+    plain = engine()
+    fresh(plain, acct, now=t, mkt=mkt)
+    assert plain.evaluate(signal(), acct, [], spec(), mkt, EM_MIN, t).approved

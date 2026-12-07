@@ -149,7 +149,7 @@ def test_ranking_ties_broken_by_strategy_id() -> None:
     assert [sid for sid, _ in g.ranking()] == ["m", "z"]
 
 
-def test_seed_from_backtest() -> None:
+def test_seed_from_backtest_enables_the_gate() -> None:
     g = SharpeGateImpl(BASE)
     g.seed(tr(p, "a", i) for i, p in enumerate(GOOD))
     assert g.is_enabled("a")
@@ -173,3 +173,38 @@ def test_enabled_implies_min_trades_and_threshold(pnls: list[D], min_trades: int
     else:
         assert g.ranking() == []
         assert g.route("a") is SignalRoute.SHADOW
+
+
+# ------------------------------------------------------------------ seeds (ADR-015)
+
+
+def test_seeded_trades_counted_and_pushed_out_by_real_trades() -> None:
+    g = SharpeGateImpl(gate_cfg(window_trades=30, min_trades=30))
+    g.seed(tr(p, "a", i) for i, p in enumerate(GOOD))  # 30 backtest OOS trades
+    assert g.is_enabled("a")
+    st = g.status("a", T0)
+    assert (st.n_trades, st.seeded_trades, st.enabled) == (30, 30, True)
+    for i, p in enumerate(MEH[:10]):  # 10 real trades push out the 10 oldest seeds
+        g.update(tr(p, "a", 100 + i))
+    assert g.n_trades("a") == 30
+    assert g.seeded_trades("a") == 20
+    assert g.real_trades("a") == 10
+    feed(g, "a", MEH)  # 30 more real trades: no seeds left
+    assert g.status("a", T0).seeded_trades == 0
+    assert not g.is_enabled("a")  # the real record decides once seeds are gone
+
+
+def test_seed_after_real_trades_is_refused() -> None:
+    g = SharpeGateImpl(BASE)
+    g.update(tr("1", "a", 1))
+    with pytest.raises(ValueError, match="seed before update"):
+        g.seed([tr("1", "a", 2)])
+    g.seed([tr("1", "b", 3)])  # other strategies are unaffected
+    assert g.seeded_trades("b") == 1
+
+
+def test_unseeded_gate_reports_zero_seeds() -> None:
+    g = SharpeGateImpl(BASE)
+    feed(g, "a", GOOD)
+    assert g.status("a", T0).seeded_trades == 0
+    assert g.status("zzz", T0).seeded_trades == 0
