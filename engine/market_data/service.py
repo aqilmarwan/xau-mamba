@@ -20,6 +20,7 @@ from engine.bus import Bus
 from engine.contracts import Bar, BrokerGateway, SymbolSpec, Tick, Topic
 from engine.market_data.bars import BarBuilder
 from engine.market_data.recorder import TickRecorder
+from engine.transport.errors import BrokerError
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,7 @@ class MarketDataService:
         spec: SymbolSpec,
         timeframes: Sequence[str],
         recorder: TickRecorder | None = None,
+        resubscribe_s: float = 0.5,
     ) -> None:
         self._gw = gateway
         self._bus = bus
@@ -43,6 +45,8 @@ class MarketDataService:
         self._bar_listeners: list[Callable[[Bar], None]] = []
         self.last_tick: Tick | None = None
         self.ticks = 0
+        self._stopped = False
+        self._resubscribe_s = resubscribe_s
 
     def on_tick(self, fn: Callable[[Tick], None]) -> None:
         self._tick_listeners.append(fn)
@@ -72,14 +76,27 @@ class MarketDataService:
             self.recorder.add(tick)
         return closed
 
+    def stop(self) -> None:
+        """Do not re-subscribe when the current tick stream ends (``run`` then returns)."""
+        self._stopped = True
+
     async def run(self) -> None:
-        """Consume the gateway's tick stream until it ends (gateway closed) or cancellation."""
+        """Consume the gateway's tick stream; re-subscribe whenever it ends (the gateway
+        replaced its session) until ``stop()`` or cancellation. Flushes the recorder on exit."""
         flusher = (
             asyncio.create_task(self.recorder.flush_loop()) if self.recorder is not None else None
         )
         try:
-            async for tick in self._gw.subscribe_ticks(self.spec.symbol_id):
-                self.handle(tick)
+            while not self._stopped:
+                try:
+                    async for tick in self._gw.subscribe_ticks(self.spec.symbol_id):
+                        self.handle(tick)
+                except (BrokerError, ConnectionError) as e:
+                    log.warning("tick subscription failed: %r", e)
+                if self._stopped:
+                    break
+                log.warning("tick stream ended; re-subscribing")
+                await asyncio.sleep(self._resubscribe_s)
         finally:
             if flusher is not None:
                 flusher.cancel()

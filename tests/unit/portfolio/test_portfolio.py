@@ -233,3 +233,16 @@ def test_trade_from_deals_signs_and_fallbacks() -> None:
     assert t.pnl_net == D("-22.00")
     assert (t.opened_ts_ns, t.closed_ts_ns) == (2, 5)
     assert trade_from_deals(est, deals[:2], 2) is None  # no closing deal: keep estimate
+
+
+async def test_session_follows_a_replaced_gateway_session(h: Harness) -> None:
+    """The gateway closes and opens a fresh session (new event stream): the pump notices the
+    ended stream, the session reconnects + reconciles, and reports keep flowing."""
+    r0 = h.session.reconnects
+    await h.broker.close()
+    await h.until(lambda: h.session.reconnects > r0 and h.session.ready)
+    intent = make_intent(n=5)
+    from engine.orders.manager import SubmitResult
+
+    assert await h.om.submit(intent) is SubmitResult.SENT
+    await h.until(lambda: h.om.orders[intent.client_order_id].state is OrderState.FILLED)

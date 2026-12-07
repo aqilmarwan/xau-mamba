@@ -32,12 +32,13 @@ from engine.contracts import (
 )
 from engine.orders.manager import OrderManager
 from engine.portfolio.portfolio import Portfolio
-from engine.transport.errors import BrokerError, FatalSessionError, OpenApiError
+from engine.transport.errors import BrokerError, ConnectionLost, FatalSessionError, OpenApiError
 
 log = logging.getLogger(__name__)
 
 _RECONCILE_DEBOUNCE_S: Final = 0.05
 _REFRESH_AFTER_REPORT_S: Final = 0.1
+_RESTREAM_S: Final = 0.1
 
 
 class BrokerSession:
@@ -217,6 +218,18 @@ class BrokerSession:
 
     # ------------------------------------------------------------------ events
     async def _pump(self) -> None:
+        """Consume the gateway's event stream; if it ends while the session is running (the
+        gateway closed or replaced its session), treat it as a lost link: the reconnect loop
+        re-establishes and reconciles, and the new stream is read."""
+        while not self._stopped:
+            await self._pump_once()
+            if self._stopped:
+                return
+            log.warning("broker event stream ended; reconnecting")
+            self.connection_error(ConnectionLost("event stream ended"))
+            await asyncio.sleep(_RESTREAM_S)
+
+    async def _pump_once(self) -> None:
         refresh: asyncio.TimerHandle | None = None
         loop = asyncio.get_running_loop()
         async for ev in self._gw.events():

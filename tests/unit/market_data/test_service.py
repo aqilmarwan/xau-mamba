@@ -33,6 +33,7 @@ async def test_ticks_bars_listeners_and_recorder(tmp_path: Path) -> None:
         broker.tick(f"2650.{i:02d}", f"2650.{i + 20:02d}", dt_ms=1000)
         await asyncio.sleep(0)
     await asyncio.sleep(0.01)
+    svc.stop()
     await broker.close()  # ends the tick stream -> run() returns after a final flush
     await asyncio.wait_for(task, 10)
     assert len(seen_ticks) == 12
@@ -46,3 +47,22 @@ async def test_ticks_bars_listeners_and_recorder(tmp_path: Path) -> None:
     assert topics.count(Topic.BAR) == 2
     assert svc.last_tick == seen_ticks[-1]
     assert len(read_ticks(tmp_path, "XAUUSD")) == 12  # flushed on exit
+
+
+async def test_resubscribes_when_the_stream_ends(tmp_path: Path) -> None:
+    """A gateway that replaces its session ends the old tick stream: keep consuming."""
+    broker = FakeBroker()
+    await broker.connect()
+    svc = MarketDataService(broker, Bus(), spec=broker.spec, timeframes=["5s"], resubscribe_s=0.01)
+    task = asyncio.create_task(svc.run())
+    await asyncio.sleep(0)
+    broker.tick("2650.00", "2650.20", dt_ms=100)
+    await broker.close()  # old stream ends
+    await broker.connect()  # fresh session, new streams
+    async with asyncio.timeout(10):
+        while svc.ticks < 2:
+            broker.tick("2650.10", "2650.30", dt_ms=100)
+            await asyncio.sleep(0.01)
+    svc.stop()
+    await broker.close()
+    await asyncio.wait_for(task, 10)
