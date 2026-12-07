@@ -52,6 +52,9 @@ Report conventions (what the fake emits; see ``docs/CONTRACTS.md`` §3)
   ``FILLED`` with a ``uuid5`` of the closing order id and ``filled_lots`` = lots closed.
   ``error`` carries ``"SMART_STOP_OUT"`` for stop-outs and is None otherwise. Use
   ``broker.deals`` for the reason of every deal.
+- MARKET orders get SL/TP as distances from the reference price at placement (Open API
+  ``relativeStopLoss``/``relativeTakeProfit``), so the position's SL/TP follow the actual
+  fill price; LIMIT/STOP orders carry the intent's absolute SL/TP.
 - ``Position.label`` is the opening ``OrderIntent.label`` (Open API ``tradeData.label``,
   ADR-014), also after a disconnect, so reconcile can attribute a lost fill to its intent.
   Commission per side is max(rate x lots, ``min_commission_per_side``) (ADR-014).
@@ -257,6 +260,10 @@ class _Order:
     expiry_ns: int | None
     chunks: list[Decimal] | None
     state: OrderState = OrderState.ACCEPTED
+    # MARKET orders carry RELATIVE SL/TP on the wire (absolute ones are not supported for
+    # MARKET, Open API proto): distances from the reference price at placement.
+    sl_distance: Decimal | None = None
+    tp_distance: Decimal | None = None
     filled: Decimal = Decimal(0)
     filled_value: Decimal = Decimal(0)
     position_id: int | None = None
@@ -865,6 +872,8 @@ class FakeBroker:
             send_ts_ns=self.now_ns,
             expiry_ns=None if intent.order_type is OrderType.MARKET else self.now_ns + ttl_ns,
             chunks=list(script.fills) if script.fills is not None else None,
+            sl_distance=abs(ref - intent.sl) if intent.order_type is OrderType.MARKET else None,
+            tp_distance=abs(intent.tp - ref) if intent.order_type is OrderType.MARKET else None,
         )
         self._orders[oid] = order
         accepted = self._report(order, OrderState.ACCEPTED).model_copy(
@@ -961,13 +970,18 @@ class FakeBroker:
         self.balance -= commission
         if order.position_id is None:
             pid = self._new_position_id()
+            sl, tp = order.sl, order.tp
+            if order.sl_distance is not None and order.tp_distance is not None:
+                # relative SL/TP are anchored to the actual fill (slippage moves them)
+                sl = price - order.side.sign * order.sl_distance
+                tp = price + order.side.sign * order.tp_distance
             self._positions[pid] = _Position(
                 position_id=pid,
                 side=order.side,
                 lots=lots,
                 entry_price=price,
-                sl=order.sl if order.script.attach_sltp else None,
-                tp=order.tp if order.script.attach_sltp else None,
+                sl=sl if order.script.attach_sltp else None,
+                tp=tp if order.script.attach_sltp else None,
                 opened_ts_ns=self.now_ns,
                 strategy_id=order.intent.signal.strategy_id if order.intent else None,
                 open_client_order_id=order.client_order_id,

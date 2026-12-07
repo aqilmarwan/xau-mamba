@@ -143,6 +143,17 @@ async def test_market_slippage_is_adverse() -> None:
     assert [f.fill_price for f in fills] == [D("2650.50"), D("2649.70")]
 
 
+async def test_market_sltp_are_relative_to_the_actual_fill() -> None:
+    """Open API: absolute SL/TP are not supported for MARKET orders; the gateway sends
+    relativeStopLoss/relativeTakeProfit, so slippage shifts the absolute levels."""
+    broker = await ready()
+    broker.script_next(OrderScript(slippage=D("0.30")))
+    await broker.place(make_intent(Side.BUY, sl="2640.00", tp="2670.00"))  # ref = ask 2650.20
+    (pos,) = broker.positions_view()
+    assert pos.entry_price == D("2650.50")
+    assert (pos.sl, pos.tp) == (D("2640.30"), D("2670.30"))  # same distances from the fill
+
+
 async def test_limit_rests_then_fills_only_when_price_reaches_it() -> None:
     broker = await ready()
     await broker.place(make_intent(Side.BUY, OrderType.LIMIT, limit_price="2649.00", sl="2640.00"))
