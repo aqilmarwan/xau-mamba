@@ -44,6 +44,9 @@ class GateStatus(Contract):
     min_trades: int = Field(ge=0)
     rank: int | None
     ts_ns: TsNs
+    # Additive (ADR-015): how many of the n_trades in the window are backtest seeds rather
+    # than real demo/live trades. 0 once real trades have pushed the seeds out.
+    seeded_trades: int = Field(default=0, ge=0)
 
 
 class KillState(Contract):

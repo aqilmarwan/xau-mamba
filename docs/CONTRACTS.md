@@ -24,6 +24,7 @@ class Bar:         tf: str; open_ts_ns: TsNs; o: Dec; h: Dec; l: Dec; c: Dec
                    n_ticks: int; spread_avg: Dec; closed: bool
 class LeverageTier:    notional_upto: Dec; leverage: int
 class SessionInterval: start_s: int; end_s: int      # weekly open interval, seconds from Sun 00:00 UTC
+class ClosedWindow:    name: str; start_ns: TsNs; end_ns: TsNs   # holiday/early close, absolute UTC (ADR-016)
 class SymbolSpec:  symbol_id: int; name: str; digits: int; pip_position: int
                    contract_size: Dec                  # oz per 1.00 lot
                    min_lots: Dec; step_lots: Dec; max_lots: Dec
@@ -33,6 +34,7 @@ class SymbolSpec:  symbol_id: int; name: str; digits: int; pip_position: int
                    leverage_tiers: list[LeverageTier]
                    schedule: list[SessionInterval]
                    fix_symbol_id: int | None = None   # additive: FIX QUOTE symbol id (tag 55), via 35=x
+                   holidays: list[ClosedWindow] = []  # additive (ADR-016): treated like the weekly close
 class MarketState: last_tick: Tick | None; spread: Dec; stale: bool; connected: bool
 ```
 
@@ -175,7 +177,7 @@ class SharpeGate(Protocol):
 | `risk.action` | `RiskAction` |
 | `latency` | `LatencySample {stage: str, ms: float, ts_ns}` |
 | `connection` | `ConnectionStatus {state: connected\|reconnecting\|down, ts_ns, link: openapi\|fix_trade\|fix_quote}` |
-| `gate` | `GateStatus {strategy_id, enabled, rolling_sharpe: float\|None, n_trades, threshold, min_trades, rank: int\|None, ts_ns}` |
+| `gate` | `GateStatus {strategy_id, enabled, rolling_sharpe: float\|None, n_trades, threshold, min_trades, rank: int\|None, ts_ns, seeded_trades: int = 0}` (seeded_trades additive, ADR-015) |
 | `kill` | `KillState {killed: bool, reason: str\|None, ts_ns}` (additive) |
 | `trade.closed` | `ClosedTrade`: published once when a position is fully closed (additive, ADR-012; lossless) |
 

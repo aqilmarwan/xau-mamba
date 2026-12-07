@@ -10,6 +10,7 @@ from engine.contracts.account import (
 )
 from engine.contracts.market import (
     Bar,
+    ClosedWindow,
     LeverageTier,
     MarketState,
     SessionInterval,
@@ -42,6 +43,7 @@ __all__ = [
     "Bar",
     "BrokerGateway",
     "ClosedTrade",
+    "ClosedWindow",
     "ConnectionState",
     "ConnectionStatus",
     "Contract",

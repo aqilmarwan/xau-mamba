@@ -11,6 +11,7 @@ from engine.contracts import (
     AccountState,
     Bar,
     ClosedTrade,
+    ClosedWindow,
     ConnectionState,
     ConnectionStatus,
     ExecutionReport,
@@ -108,6 +109,7 @@ ALL_SAMPLES: list[BaseModel] = [
         min_commission_per_side=D("0.01"),
         leverage_tiers=[LeverageTier(notional_upto=D("1000000"), leverage=500)],
         schedule=[SessionInterval(start_s=82800, end_s=165600)],
+        holidays=[ClosedWindow(name="Christmas", start_ns=T0, end_ns=T0 + 86_400 * 10**9)],
     ),
     MarketState(last_tick=TICK, spread=D("0.15"), stale=False, connected=True),
     MarketState(last_tick=None, spread=D("0"), stale=True, connected=False),
@@ -199,6 +201,7 @@ ALL_SAMPLES: list[BaseModel] = [
         min_trades=30,
         rank=None,
         ts_ns=T0,
+        seeded_trades=30,
     ),
     KillState(killed=True, reason="manual", ts_ns=T0),
 ]

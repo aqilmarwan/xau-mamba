@@ -56,6 +56,21 @@ class SessionInterval(Contract):
     end_s: int = Field(ge=0, le=7 * 86400)
 
 
+class ClosedWindow(Contract):
+    """An absolute UTC period when the symbol does not trade beyond the weekly schedule
+    (holiday or early close, Open API ProtoOAHoliday), additive ADR-016."""
+
+    name: str
+    start_ns: TsNs
+    end_ns: TsNs
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.end_ns <= self.start_ns:
+            raise ValueError("end_ns must be after start_ns")
+        return self
+
+
 class SymbolSpec(Contract):
     """Read from the broker at runtime. Never hardcoded (BRIEF §12)."""
 
@@ -76,6 +91,9 @@ class SymbolSpec(Contract):
     # Additive (ADR-006): broker-specific FIX symbol id (tag 55), resolved at runtime via
     # SecurityList (35=x). May differ from the Open API ``symbol_id``.
     fix_symbol_id: int | None = None
+    # Additive (ADR-016): holiday / early-close windows (absolute UTC). The risk filters treat
+    # each like the weekly close: block entries before it and flatten per the weekend rule.
+    holidays: list[ClosedWindow] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check(self) -> Self:

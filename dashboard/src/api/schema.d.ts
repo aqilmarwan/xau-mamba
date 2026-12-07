@@ -455,6 +455,11 @@ export interface components {
             rank: number | null;
             /** Rolling Sharpe */
             rolling_sharpe: number | null;
+            /**
+             * Seeded Trades
+             * @default 0
+             */
+            seeded_trades: number;
             /** Strategy Id */
             strategy_id: string;
             /** Threshold */
