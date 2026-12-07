@@ -22,17 +22,17 @@ Each agent edits **only its own section**. Format: `STATE: task`, then bullet no
 | T1.1 Open API transport: vendored protos (ADR-007), framing, clientMsgId correlation, 10 s heartbeat, reconnect with backoff+jitter, rate limiters 50/s and 5/s. FIX QUOTE session only if T0.1c later justifies it | broker-connectivity | - | OPEN |
 | T1.2 auth: token storage and refresh (secrets never logged) | broker-connectivity | - | OPEN |
 | T1.3 BrokerGateway (Open API) + market_data: ticks, bar builder, Parquet recorder with gap detection, historical downloader | broker-connectivity | T1.1, T1.2 | BLOCKED |
-| T1.4 sizing: both modes, tranches, add-on rules | risk-engine | - | OPEN |
-| T1.5 checks: SL/TP required, SL feasibility, volume rules, max positions, same direction, throttle | risk-engine | - | OPEN |
-| T1.6 limits: daily, cooldown, trailing DD kill, hard-loss kill | risk-engine | - | OPEN |
-| T1.7 margin_guard 100% / 70% | risk-engine | - | OPEN |
-| T1.8 filters: spread, daily break from schedule (DST), news, Friday, stale, disconnected | risk-engine | - | OPEN |
+| T1.4 sizing: both modes, tranches, add-on rules | risk-engine | - | DONE 5d7356d |
+| T1.5 checks: SL/TP required, SL feasibility, volume rules, max positions, same direction, throttle | risk-engine | - | DONE 5d7356d |
+| T1.6 limits: daily, cooldown, trailing DD kill, hard-loss kill | risk-engine | - | DONE 5d7356d |
+| T1.7 margin_guard 100% / 70% | risk-engine | - | DONE 5d7356d |
+| T1.8 filters: spread, daily break from schedule (DST), news, Friday, stale, disconnected | risk-engine | - | DONE 5d7356d |
 | T1.9 sharpe_gate | risk-engine | - | OPEN |
 | T1.10 Strategy protocol base + synthetic tick generator | quant-research | - | OPEN |
 | T1.11 backtest engine (same Strategy/RiskEngine code; stub risk until T1.4-T1.8) | quant-research | T1.10 | BLOCKED |
 | T1.12 cost model + conservative fills + latency injection | quant-research | - | OPEN |
 | T1.13 metrics + Monte Carlo risk of ruin | quant-research | - | OPEN |
-| T1.14 swap in the real RiskEngine | quant-research | T1.4-T1.8 | BLOCKED |
+| T1.14 swap in the real RiskEngine | quant-research | T1.4-T1.8 | OPEN |
 | T1.15 storage: SQLite WAL schema per CONTRACTS §8, migrations, Parquet helper | dashboard | - | OPEN |
 | T1.16 FastAPI REST + WebSocket per CONTRACTS §7 with mock_source | dashboard | T1.15 | BLOCKED |
 | T1.17 TypeScript live page (all BRIEF §8 widgets, kill button with typed confirmation, NO reset), generated TS types | dashboard | T1.16 | BLOCKED |
@@ -63,13 +63,18 @@ IDLE (T0.2 written; T0.1a/T0.1c demo runs BLOCKED on credentials and Open API ap
 - `make verify` green (111 passed).
 
 ## risk-engine
-IDLE
+IN PROGRESS: T1.4-T1.9 (sizing, checks, limits, margin_guard, filters, sharpe_gate)
 
 ## quant-research
-IDLE
+IN PROGRESS: T1.10-T1.13 (strategy base + synthetic ticks, backtest engine with stub risk, cost/fill/latency model, metrics + Monte Carlo). T1.14 blocked on T1.4-T1.8.
 
 ## dashboard
-IDLE
+DONE: T1.15 storage, T1.16 API + mock_source, T1.17 live page (Wave 1)
+- Storage (`engine/storage/`): SQLite WAL, numbered migrations, one writer thread + one reader thread (never blocks the loop), Decimals as TEXT, `exec_id` de-dup, Parquet helper for ticks (`date=YYYY-MM-DD`) and bars (`tf=<tf>/date=...`) with decimal128 prices.
+- API (`engine/api/`): REST per CONTRACTS §7 plus additive `GET /limits` (thresholds from locked config). `POST /kill` needs `{"confirm":"KILL"}` (422 otherwise), publishes `RiskAction(KILL)` on the bus, idempotent once `kill.killed`. No reset endpoint. WS `/ws` (envelope per CONTRACTS, tick and account coalesced to `api.ws_tick_hz`, same-origin check, slow clients cut off). Bind 127.0.0.1 unless `api.bind_lan` (`resolve_bind`). `python -m engine.api --mock` serves the scripted session plus `dashboard/dist`.
+- Dashboard (`dashboard/`): Vite + React + TS + lightweight-charts. Types generated: `npm run gen:types` (pydantic -> OpenAPI incl. WS schemas -> openapi-typescript); `tests/unit/api/test_schema_sync.py` fails if `dashboard/openapi.json` is stale. Live page has every BRIEF §8 widget, typed-KILL dialog, no reset control, alerts (Notification API + in-page toasts), reconnecting WS with snapshot-then-replay and stale banner. Checked at 390 px and 1280 px.
+- Verified: `uv run pytest tests/unit/api tests/unit/storage` (48 + schema sync), `make dash-check` (51 Vitest tests, tsc clean), ruff and mypy clean on my files. `make verify` currently fails ONLY in other agents' files (transport lint/mypy/tests, backtest test lint, scripts/gen_openapi_proto.py).
+- Open items for the lead: (1) `websockets` is NOT installed, so uvicorn cannot serve /ws (add to pyproject); (2) there is no bus topic for `ClosedTrade`, so `/trades` stays empty until one exists (proposal: additive `trade.closed` topic; recorder already has `Database.add_closed_trade`); (3) `GET /limits` is an additive endpoint not in §7; (4) TypeScript pinned to ~5.9 because openapi-typescript needs the TS 5 JS API.
 
 ## qa-verifier
-IDLE
+IN PROGRESS: T1.18 fake broker, T1.19 risk property tests, T1.20 replay harness
