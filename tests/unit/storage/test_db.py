@@ -194,3 +194,66 @@ async def test_concurrent_reads_during_writes(db: Database) -> None:
 
     await asyncio.gather(writer(), reader())
     assert len(await db.equity_snapshots()) == 50
+
+
+def _t(pid: int, closed_s: int, pnl: str, strategy: str = "momentum_v1") -> ClosedTrade:
+    day = 86_400 * 1_000_000_000
+    return ClosedTrade(
+        position_id=pid,
+        strategy_id=strategy,
+        side=Side.BUY,
+        lots=D("0.01"),
+        entry=D("2650"),
+        exit=D("2651"),
+        pnl_gross=D(pnl),
+        costs=D("0"),
+        pnl_net=D(pnl),
+        opened_ts_ns=S.T0 + closed_s * day - 1,
+        closed_ts_ns=S.T0 + closed_s * day,
+    )
+
+
+async def test_closed_trades_limit_keeps_newest_in_chronological_order(db: Database) -> None:
+    for i in range(10):
+        await db.add_closed_trade(_t(i, i, "1"))
+    got = await db.closed_trades(limit=3)
+    assert [t.position_id for t in got] == [7, 8, 9]
+
+
+async def test_since_last_win_no_trades(db: Database) -> None:
+    assert await db.closed_trades_since_last_win() == []
+
+
+async def test_since_last_win_never_won_returns_all_in_order(db: Database) -> None:
+    for i, pnl in enumerate(["-1", "0", "-2"]):  # a break-even trade is not a win
+        await db.add_closed_trade(_t(i, i, pnl))
+    got = await db.closed_trades_since_last_win()
+    assert [t.position_id for t in got] == [0, 1, 2]
+
+
+async def test_since_last_win_win_then_losses(db: Database) -> None:
+    for i, pnl in enumerate(["-1", "2", "-1", "-3", "-0.5"]):
+        await db.add_closed_trade(_t(i, i, pnl))
+    got = await db.closed_trades_since_last_win()
+    assert [t.position_id for t in got] == [2, 3, 4]
+    await db.add_closed_trade(_t(5, 5, "0.0000001"))  # tiny win still resets the streak
+    assert await db.closed_trades_since_last_win() == []
+
+
+async def test_since_last_win_losses_span_several_days(db: Database) -> None:
+    await db.add_closed_trade(_t(0, 0, "5"))
+    for i in range(1, 6):
+        await db.add_closed_trade(_t(i, i * 2, "-1"))  # one loss every other day
+    got = await db.closed_trades_since_last_win()
+    assert [t.position_id for t in got] == [1, 2, 3, 4, 5]
+    assert got[-1].closed_ts_ns - got[0].closed_ts_ns == 8 * 86_400 * 1_000_000_000
+
+
+async def test_since_last_win_per_strategy_and_limit(db: Database) -> None:
+    await db.add_closed_trade(_t(0, 0, "-1", "a"))
+    await db.add_closed_trade(_t(1, 1, "3", "b"))  # b wins, but a's streak is unaffected
+    await db.add_closed_trade(_t(2, 2, "-1", "a"))
+    assert [t.position_id for t in await db.closed_trades_since_last_win("a")] == [0, 2]
+    assert [t.position_id for t in await db.closed_trades_since_last_win("b")] == []
+    assert [t.position_id for t in await db.closed_trades_since_last_win()] == [2]
+    assert [t.position_id for t in await db.closed_trades_since_last_win("a", limit=1)] == [2]

@@ -323,6 +323,35 @@ class Database:
             ]
         )
 
+    async def orders_between(
+        self, from_ts_ns: int | None = None, to_ts_ns: int | None = None
+    ) -> list[dict[str, Any]]:
+        lo, hi = _range(from_ts_ns, to_ts_ns)
+        return await self._read(
+            lambda c: [
+                dict(r)
+                for r in c.execute(
+                    "SELECT * FROM orders WHERE created_ts_ns BETWEEN ? AND ? "
+                    "ORDER BY created_ts_ns",
+                    (lo, hi),
+                )
+            ]
+        )
+
+    async def executions_between(
+        self, from_ts_ns: int | None = None, to_ts_ns: int | None = None
+    ) -> list[dict[str, Any]]:
+        lo, hi = _range(from_ts_ns, to_ts_ns)
+        return await self._read(
+            lambda c: [
+                dict(r)
+                for r in c.execute(
+                    "SELECT * FROM executions WHERE ts_ns BETWEEN ? AND ? ORDER BY ts_ns, id",
+                    (lo, hi),
+                )
+            ]
+        )
+
     async def list_executions(self, client_order_id: str) -> list[dict[str, Any]]:
         return await self._read(
             lambda c: [
@@ -337,15 +366,47 @@ class Database:
     async def closed_trades(
         self, from_ts_ns: int | None = None, to_ts_ns: int | None = None, limit: int = 5000
     ) -> list[ClosedTrade]:
+        """Chronological (oldest first). When more than ``limit`` rows match, the NEWEST
+        ``limit`` are returned, never the oldest."""
         lo, hi = _range(from_ts_ns, to_ts_ns)
 
         def fn(c: sqlite3.Connection) -> list[ClosedTrade]:
             rows = c.execute(
-                "SELECT payload FROM closed_trades WHERE closed_ts_ns BETWEEN ? AND ? "
-                "ORDER BY closed_ts_ns LIMIT ?",
+                "SELECT payload FROM (SELECT closed_ts_ns, position_id, payload FROM "
+                "closed_trades WHERE closed_ts_ns BETWEEN ? AND ? "
+                "ORDER BY closed_ts_ns DESC, position_id DESC LIMIT ?) "
+                "ORDER BY closed_ts_ns, position_id",
                 (lo, hi, limit),
             ).fetchall()
             return [ClosedTrade.model_validate_json(r["payload"]) for r in rows]
+
+        return await self._read(fn)
+
+    async def closed_trades_since_last_win(
+        self, strategy_id: str | None = None, limit: int = 1000
+    ) -> list[ClosedTrade]:
+        """Closed trades AFTER the most recent trade with ``pnl_net > 0`` (every trade if there
+        was never a win), oldest first: the current loss streak, which must survive a restart.
+        ``strategy_id`` restricts to one strategy; ``limit`` caps a pathological streak (the
+        newest ``limit`` are kept). Compared as Decimals, never as floats."""
+
+        def fn(c: sqlite3.Connection) -> list[ClosedTrade]:
+            sql = "SELECT payload FROM closed_trades"
+            args: tuple[Any, ...] = ()
+            if strategy_id is not None:
+                sql += " WHERE strategy_id = ?"
+                args = (strategy_id,)
+            sql += " ORDER BY closed_ts_ns DESC, position_id DESC"
+            out: list[ClosedTrade] = []
+            for row in c.execute(sql, args):
+                trade = ClosedTrade.model_validate_json(row["payload"])
+                if trade.pnl_net > 0:
+                    break
+                out.append(trade)
+                if len(out) >= limit:
+                    break
+            out.reverse()
+            return out
 
         return await self._read(fn)
 
