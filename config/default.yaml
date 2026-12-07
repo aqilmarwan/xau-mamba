@@ -59,6 +59,21 @@ backtest:
 strategies:
   momentum_v1:
     enabled: true
-    params: {}                 # filled in by quant-research in T2.5
+    params:                    # quant-research T2.5; all required (no code defaults)
+      signal_tf: 15s           # must be in `timeframes` (checked at startup)
+      trend_tf: 1m             # must be in `timeframes` (checked at startup)
+      mom_lookback: 8
+      vol_lookback: 40
+      trend_ema: 20
+      entry_z: 2.0
+      market_z: 3.5            # |z| >= market_z -> MARKET, else passive LIMIT
+      limit_offset_atr: 0.25
+      sl_atr: 2.0
+      tp_atr: 3.0
+      min_sl_spreads: 6
+      max_spread_atr: 0.75
+      ttl_ms: 30000
+      cooldown_bars: 8
+      max_gap_s: 120
 
 display_tz: Asia/Kuala_Lumpur
