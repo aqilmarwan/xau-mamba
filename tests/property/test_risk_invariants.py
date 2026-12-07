@@ -9,7 +9,8 @@ Interpretations of the BRIEF made here (raise with the lead if risk-engine disag
 - "Entry price" for a MARKET order is the ask (BUY) / bid (SELL); for LIMIT/STOP it is the
   order price. The SL must be strictly on the losing side of it and the TP on the winning side.
 - Worst-case loss at SL = (|entry - SL| + slippage_buffer) x contract_size x lots + round-trip
-  commission (both sides are paid when the SL closes the trade). The spread is already inside
+  commission (both sides are paid when the SL closes the trade), each side being
+  max(rate x lots, min_commission_per_side) (ADR-014). The spread is already inside
   the entry for MARKET orders. This is the true loss; BRIEF §5.1 requires it <= 20% of equity.
 - Tranche k (0-based) applies to the entry made while k positions are open.
 - Kill thresholds are inclusive: equity exactly at -40% from peak / -50% from start fires.
@@ -129,6 +130,14 @@ def at(c: Case, now_ns: int, *, account: AccountState | None = None) -> Case:
     return Case(c.spec, c.em, acct, c.positions, market, signal)
 
 
+def commission(spec: SymbolSpec, lots: Decimal) -> Decimal:
+    """Per side: max(rate x lots, min_commission_per_side) (ADR-014)."""
+    fee = spec.commission_per_lot_side * lots
+    if spec.min_commission_per_side is not None:
+        fee = max(fee, spec.min_commission_per_side)
+    return fee
+
+
 def em_for(spec: SymbolSpec, price: Decimal, leverage: int) -> Decimal:
     return max(
         CENT, (spec.min_lots * spec.contract_size * price / leverage).quantize(CENT, ROUND_UP)
@@ -187,12 +196,14 @@ def specs(draw: st.DrawFn) -> tuple[SymbolSpec, int]:
     lo, step, hi = draw(st.sampled_from(SPEC_VARIANTS))
     leverage = draw(st.sampled_from([20, 50, 100, 200, 500]))
     commission = draw(st.sampled_from([D(0), D("3.50"), D(7)]))
+    min_commission = draw(st.sampled_from([None, D("0.10"), D("0.50"), D(2)]))
     spec = xauusd_spec(
         leverage=leverage,
         min_lots=lo,
         step_lots=step,
         max_lots=hi,
         commission_per_lot_side=commission,
+        min_commission_per_side=min_commission,
     )
     return spec, leverage
 
@@ -399,7 +410,7 @@ def test_loss_at_sl_is_within_the_per_trade_limit(c: Case) -> None:
         # The SL distance alone must fit (sound lower bound of any cost model).
         assert dist * cs * d.lots <= limit
         loss = (dist + RISK.per_trade.slippage_buffer_points) * cs * d.lots
-        loss += 2 * c.spec.commission_per_lot_side * d.lots
+        loss += 2 * commission(c.spec, d.lots)
         assert loss <= limit
 
 
@@ -410,7 +421,7 @@ def test_sl_is_hit_before_the_broker_stop_out(c: Case) -> None:
     d = evaluate(make_risk_engine(RISK, c.spec), c)
     if d.approved:
         dist = abs(c.entry() - c.signal.sl) + RISK.per_trade.slippage_buffer_points
-        loss = dist * c.spec.contract_size * d.lots + 2 * c.spec.commission_per_lot_side * d.lots
+        loss = dist * c.spec.contract_size * d.lots + 2 * commission(c.spec, d.lots)
         level_at_sl = (c.account.equity - loss) / c.new_margin(d.lots) * 100
         assert level_at_sl > 50
 
@@ -903,8 +914,11 @@ def _exact_case(
     sl_distance: Decimal,
     commission: Decimal = Decimal("3.50"),
     spread: Decimal = Decimal("0.20"),
+    min_commission: Decimal | None = None,
 ) -> Case:
-    spec = xauusd_spec(leverage=100, commission_per_lot_side=commission)
+    spec = xauusd_spec(
+        leverage=100, commission_per_lot_side=commission, min_commission_per_side=min_commission
+    )
     bid = D("2000.00")
     ask = bid + spread
     em = D(20)  # 0.01 lot x 100 oz x 2000 / 100
@@ -924,25 +938,33 @@ def _exact_case(
 
 
 @pytest.mark.parametrize(
-    ("sl_distance", "commission", "spread", "expected_lots"),
+    ("sl_distance", "commission", "spread", "min_commission", "expected_lots"),
     [
         # budget 125 x 0.90 = 112.5; tranche 1 = 67.5; floor(67.5 / 20) = 3 -> 0.03 lot.
         # SL 5: (5 + 0.2) x 100 x 0.03 + 0.21 round-trip commission = 15.81 <= 25 -> 0.03.
-        (D(5), D("3.50"), D("0.20"), D("0.03")),
+        (D(5), D("3.50"), D("0.20"), None, D("0.03")),
         # SL 10: 0.03 loses 30.81 > 25 -> reduce to 0.02 (20.54) (BRIEF "reduce volume").
-        (D(10), D("3.50"), D("0.20"), D("0.02")),
+        (D(10), D("3.50"), D("0.20"), None, D("0.02")),
         # Commission decides (zero spread, so every spread reading agrees): 0.03 at SL 8.05 =
         # 24.75 + round trip 0.42 = 25.17 > 25 -> 0.02. One side only (24.96) would allow 0.03.
-        (D("8.05"), D(7), D(0), D("0.02")),
+        (D("8.05"), D(7), D(0), None, D("0.02")),
         # Control for the case above: with no commission, 0.03 (24.75) fits.
-        (D("8.05"), D(0), D(0), D("0.03")),
+        (D("8.05"), D(0), D(0), None, D("0.03")),
+        # The per-side MINIMUM decides (ADR-014): rate 0 but min 0.30 per side -> 0.03 costs
+        # 24.75 + 0.60 = 25.35 > 25 -> 0.02 (20.30). Ignoring the minimum would allow 0.03.
+        (D("8.05"), D(0), D(0), D("0.30"), D("0.02")),
     ],
 )
 def test_brief_sizing_formula_at_125_usd(
-    sl_distance: Decimal, commission: Decimal, spread: Decimal, expected_lots: Decimal
+    sl_distance: Decimal,
+    commission: Decimal,
+    spread: Decimal,
+    min_commission: Decimal | None,
+    expected_lots: Decimal,
 ) -> None:
     """BRIEF §5.1 worked example at the human's USD 125 starting capital."""
-    d = evaluate(make_risk_engine(RISK), _exact_case(sl_distance, commission, spread))
+    case = _exact_case(sl_distance, commission, spread, min_commission)
+    d = evaluate(make_risk_engine(RISK, case.spec), case)
     assert d.approved, d.reasons
     assert d.lots == expected_lots
 
