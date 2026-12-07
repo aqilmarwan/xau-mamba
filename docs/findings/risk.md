@@ -379,3 +379,17 @@ Reviewed read-only against §5. The findings went to the lead; main.py is the le
   - (a) BLOCK_ENTRIES is not forwarded.
   - (b) Actions are published only when the set changes. A margin-close reason contains the P&L, so it is re-published every call while active; that's harmless.
   - (c) `connected = session.ready`. `Portfolio.apply_snapshot` adopts the broker's truth, so §5.5's "no open RECONCILE_MISMATCH" clause isn't needed.
+
+**Re-review after 4c40962 (fixes by the lead).** I verified end to end against the fake broker with scratch scripts (not committed):
+
+- **H-1 closed.**
+  - With an acknowledged, resting BUY LIMIT (the portfolio snapshot still showed 0 working orders), the second signal is refused on `no_working_entry`, and the broker holds 1 order.
+  - With the daily limit hit, `check_limits` emits `CANCEL_ALL` for it.
+- **M-1 closed** when `check_limits` breaks after a success: the watchdog kills after 3.5 s with a 1 s period.
+- **M-1 residual (MEDIUM): if `check_limits` never succeeds, the watchdog stays silent.**
+  - `_last_limits_ok` stays `None` and the watchdog only fires `if last is not None`.
+  - Reproduced: account present, session ready, `check_limits` raising from the first call. After 8 periods: not killed, and no critical alert.
+  - Entries still fail closed (`limits_fresh`), but startup positions get no kill, closes or margin guard.
+  - **Fix:** start the watchdog clock when the session is ready and an account exists (`last = _last_limits_ok or <ready-with-account since>`).
+
+- **Residual fixed in 930b789, re-verified by risk-engine:** the same scenario now kills the engine with a critical "kill switch (watchdog)" alert. H-1 and M-1 are both closed.
