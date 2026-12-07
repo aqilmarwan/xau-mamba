@@ -141,6 +141,7 @@ class Engine:
         self._lock = RunLock(self.state_dir / "engine.lock")
         self._last_limits_ok: float | None = None
         self._ready_since: float | None = None
+        self._account_ready_since: float | None = None
         self._watchdog_fired = False
         self._no_account_alerted = False
         self._started = False
@@ -409,6 +410,7 @@ class Engine:
         mono = time.monotonic()
         if not self.session.ready:
             self._ready_since = None
+            self._account_ready_since = None
             return
         if self._ready_since is None:
             self._ready_since = mono
@@ -420,8 +422,14 @@ class Engine:
                 self._event(RiskEventKind.STALE_DATA, Severity.CRITICAL, msg)
                 self.notifier.notify(msg, critical=True)
             return
+        if self._account_ready_since is None:
+            self._account_ready_since = mono
+        # Measure from the last successful check, or, if none ever succeeded, from when the
+        # checks first became possible (ready + account): risk re-review, M-1 residual gap.
         last = self._last_limits_ok
-        if last is not None and mono - last > 3 * period and not self._watchdog_fired:
+        if last is None:
+            last = self._account_ready_since
+        if mono - last > 3 * period and not self._watchdog_fired:
             self._watchdog_fired = True
             msg = (
                 f"risk limit checks have not completed for {mono - last:.1f} s: "
