@@ -680,6 +680,25 @@ async def test_close_position_partial_then_full() -> None:
         await broker.close_position(pos.position_id)
 
 
+async def test_one_closed_trade_per_fully_closed_position() -> None:
+    """ADR-012: trade.closed is published once per fully closed position, so partial closes
+    must not appear as separate trades (they would inflate loss streaks, BRIEF §5.2)."""
+    broker = await ready()
+    await broker.place(make_intent(lots="0.03"))
+    (pos,) = broker.positions_view()
+    await broker.close_position(pos.position_id, D("0.01"))
+    assert broker.closed_trades == []
+    broker.tick("2651.00", "2651.20", dt_ms=100)
+    await broker.close_position(pos.position_id)
+    (trade,) = broker.closed_trades
+    assert trade.lots == D("0.03")
+    # 0.01 closed at 2650.00 and 0.02 at 2651.00; entry 2650.20
+    assert trade.exit == D("2650.67")
+    assert trade.pnl_gross == D("-0.20") + D("1.60")
+    assert trade.costs == D("0.10") + D("0.04") + D("0.07")  # open 0.105 -> 0.10 (half-even)
+    assert trade.pnl_net == trade.pnl_gross - trade.costs
+
+
 async def test_seeded_position_is_found_by_reconcile() -> None:
     broker = FakeBroker()
     pid = broker.seed_position(Side.SELL, "0.02", "2655.00", sl="2665.00", tp="2640.00")

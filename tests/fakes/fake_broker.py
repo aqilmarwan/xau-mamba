@@ -55,6 +55,8 @@ Report conventions (what the fake emits; see ``docs/CONTRACTS.md`` §3)
 - ``Position.label`` is the opening ``OrderIntent.label`` (Open API ``tradeData.label``,
   ADR-014), also after a disconnect, so reconcile can attribute a lost fill to its intent.
   Commission per side is max(rate x lots, ``min_commission_per_side``) (ADR-014).
+- ``closed_trades`` holds ONE ``ClosedTrade`` per fully closed position, aggregating any
+  partial closes (ADR-012 ``trade.closed``); ``deals`` has every individual deal.
 - ``AccountState`` is emitted after every deal, balance or margin change and, while positions
   are open, on every tick (``account_on_tick``).
 
@@ -281,6 +283,11 @@ class _Position:
     open_client_order_id: UUID | None
     label: str | None = None
     open_commission: Decimal = Decimal(0)
+    # Accumulated closing deals, for the single ClosedTrade per position (ADR-012).
+    closed_lots: Decimal = Decimal(0)
+    closed_value: Decimal = Decimal(0)
+    closed_pnl: Decimal = Decimal(0)
+    closed_costs: Decimal = Decimal(0)
 
 
 @dataclass(order=True)
@@ -1073,22 +1080,26 @@ class FakeBroker:
             oid, pos.position_id, pos.side.opposite, lots, price, "close", reason, commission, pnl
         )
         open_comm_share = (pos.open_commission * lots / pos.lots).quantize(CENT)
-        costs = commission + open_comm_share
-        self.closed_trades.append(
-            ClosedTrade(
-                position_id=pos.position_id,
-                strategy_id=pos.strategy_id,
-                side=pos.side,
-                lots=lots,
-                entry=pos.entry_price,
-                exit=price,
-                pnl_gross=pnl,
-                costs=costs,
-                pnl_net=pnl - costs,
-                opened_ts_ns=pos.opened_ts_ns,
-                closed_ts_ns=self.now_ns,
+        pos.closed_lots += lots
+        pos.closed_value += lots * price
+        pos.closed_pnl += pnl
+        pos.closed_costs += commission + open_comm_share
+        if lots == pos.lots:  # fully closed: ONE ClosedTrade for the position (ADR-012)
+            self.closed_trades.append(
+                ClosedTrade(
+                    position_id=pos.position_id,
+                    strategy_id=pos.strategy_id,
+                    side=pos.side,
+                    lots=pos.closed_lots,
+                    entry=pos.entry_price,
+                    exit=(pos.closed_value / pos.closed_lots).quantize(self._point),
+                    pnl_gross=pos.closed_pnl,
+                    costs=pos.closed_costs,
+                    pnl_net=pos.closed_pnl - pos.closed_costs,
+                    opened_ts_ns=pos.opened_ts_ns,
+                    closed_ts_ns=self.now_ns,
+                )
             )
-        )
         full = lots == pos.lots
         if full:
             del self._positions[pos.position_id]
