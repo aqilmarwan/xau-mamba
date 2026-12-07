@@ -45,6 +45,12 @@ export function StrategyCard(props: { gate: Record<string, GateStatus> }) {
             <strong>{g.strategy_id}</strong>
             <Pill tone={g.enabled ? "ok" : "bad"}>{g.enabled ? "GATE OPEN" : "GATE CLOSED (shadow)"}</Pill>
           </div>
+          {g.seeded_trades > 0 ? (
+            <div className="seed-badge" role="note" data-testid="seed-badge">
+              seeded from backtest: {Math.min(g.seeded_trades, g.n_trades)} of {g.n_trades} trades
+              <span className="small"> (not live evidence)</span>
+            </div>
+          ) : null}
           <div className="row dim small">
             <span>
               rolling Sharpe {g.rolling_sharpe === null ? "n/a" : fmtNum(g.rolling_sharpe)} / need {fmtNum(g.threshold)}

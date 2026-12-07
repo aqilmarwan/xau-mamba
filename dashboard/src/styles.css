@@ -202,3 +202,5 @@ th:last-child, td:last-child { padding-right: 0; }
 .msec-muted { opacity: .75; border-top: 1px dashed var(--line); padding-top: 10px; }
 .cmp-foot { margin-top: 8px; }
 .banner.banner-warn { margin-bottom: 10px; }
+
+.seed-badge { margin: 6px 0; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--warn); background: rgba(240,180,41,.12); color: var(--warn); font-size: 13px; font-weight: 600; }

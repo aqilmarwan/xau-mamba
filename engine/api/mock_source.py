@@ -208,6 +208,7 @@ class MockSource:
                 threshold=1.0,
                 min_trades=30,
                 rank=1 if enabled else None,
+                seeded_trades=min(30, n),
                 ts_ns=self._now(),
             ),
         )

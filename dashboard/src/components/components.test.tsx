@@ -1,3 +1,4 @@
+import type { GateStatus } from "../api/types";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { limits } from "../test/fixtures";
 import { KillSwitch } from "./KillSwitch";
@@ -5,6 +6,7 @@ import { LimitBar } from "./LimitBar";
 import { MarginGauge, marginZone } from "./MarginGauge";
 import { StaleBanner } from "./Banners";
 import { pricesStatus } from "./Header";
+import { StrategyCard } from "./Cards";
 import { OrdersTable } from "./Tables";
 import { initialState } from "../lib/live";
 
@@ -204,5 +206,38 @@ describe("pricesStatus", () => {
     expect(pricesStatus(true, "connected", false)).toEqual({ text: "live", tone: "ok" });
     expect(pricesStatus(true, "connected", true)).toEqual({ text: "stale", tone: "warn" });
     expect(pricesStatus(false, undefined, true).text).toBe("unknown");
+  });
+});
+
+describe("StrategyCard seeded badge", () => {
+  const gate = (over: Partial<GateStatus> = {}): Record<string, GateStatus> => ({
+    momentum_v1: {
+      strategy_id: "momentum_v1",
+      enabled: true,
+      rolling_sharpe: 1.2,
+      n_trades: 34,
+      threshold: 1,
+      min_trades: 30,
+      rank: 1,
+      seeded_trades: 30,
+      ts_ns: 1,
+      ...over,
+    },
+  });
+
+  it("shows an amber 'seeded from backtest' badge when seeds are in the window", () => {
+    render(<StrategyCard gate={gate()} />);
+    expect(screen.getByTestId("seed-badge")).toHaveTextContent("seeded from backtest: 30 of 34 trades");
+    expect(screen.getByTestId("seed-badge")).toHaveTextContent(/not live evidence/);
+  });
+
+  it("is absent when every trade is live", () => {
+    render(<StrategyCard gate={gate({ seeded_trades: 0 })} />);
+    expect(screen.queryByTestId("seed-badge")).not.toBeInTheDocument();
+  });
+
+  it("never claims more seeds than trades in the window", () => {
+    render(<StrategyCard gate={gate({ seeded_trades: 50, n_trades: 34 })} />);
+    expect(screen.getByTestId("seed-badge")).toHaveTextContent("34 of 34");
   });
 });
