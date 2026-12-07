@@ -23,9 +23,7 @@ from engine.bus import Bus
 from engine.contracts import (
     ConnectionState,
     ConnectionStatus,
-    ExecutionReport,
     KillState,
-    OrderState,
     RiskEvent,
     Severity,
     Topic,
@@ -135,9 +133,9 @@ class AlertRouter:
         self._last_conn: ConnectionState | None = None
 
     async def run(self) -> None:
-        with self._bus.subscribe(
-            Topic.KILL, Topic.RISK_EVENT, Topic.CONNECTION, Topic.ORDER_REPORT
-        ) as sub:
+        # Rejected orders arrive as RiskEvent(ORDER_REJECTED) from the order manager: one
+        # notification per rejection, so ``order.report`` is not subscribed here.
+        with self._bus.subscribe(Topic.KILL, Topic.RISK_EVENT, Topic.CONNECTION) as sub:
             async for topic, payload in sub:
                 self.handle(topic, payload)
 
@@ -148,12 +146,9 @@ class AlertRouter:
             self._n.notify(
                 f"{payload.kind}: {payload.message}", critical=payload.severity is Severity.CRITICAL
             )
-        elif isinstance(payload, ConnectionStatus):
-            if payload.state is not self._last_conn:
-                prev, self._last_conn = self._last_conn, payload.state
-                if payload.state is not ConnectionState.CONNECTED:
-                    self._n.notify(f"broker link {payload.state} ({payload.link})")
-                elif prev is not None:
-                    self._n.notify(f"broker link restored ({payload.link})")
-        elif isinstance(payload, ExecutionReport) and payload.state is OrderState.REJECTED:
-            self._n.notify(f"order rejected: {payload.error}")
+        elif isinstance(payload, ConnectionStatus) and payload.state is not self._last_conn:
+            prev, self._last_conn = self._last_conn, payload.state
+            if payload.state is not ConnectionState.CONNECTED:
+                self._n.notify(f"broker link {payload.state} ({payload.link})")
+            elif prev is not None:
+                self._n.notify(f"broker link restored ({payload.link})")

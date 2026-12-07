@@ -50,6 +50,7 @@ class ManagedOrder:
     missed_reconciles: int = 0  # reconciles that found no trace of an unknown order
     cancel_requested_ns: int | None = None
     cancel_on_ack: bool = False  # cancel as soon as the broker id is known (CANCEL_ALL/KILL)
+    rejection_reported: bool = False  # ORDER_REJECTED risk event already published
     history: list[OrderState] = field(default_factory=list)
 
     @property

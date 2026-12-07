@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Callable
+from decimal import Decimal
 
 import pytest
 
@@ -9,8 +11,10 @@ from engine.bus import Bus
 from engine.contracts import (
     ConnectionState,
     ConnectionStatus,
+    ExecutionReport,
     KillState,
     LatencySample,
+    OrderState,
     RiskEvent,
     RiskEventKind,
     Severity,
@@ -132,3 +136,32 @@ async def test_latency_recorder_publishes_and_aggregates() -> None:
     assert s["send_to_ack"]["p50"] == pytest.approx(51, abs=1)
     assert s["send_to_ack"]["p99"] >= 99
     assert s["kill_to_flat"]["max"] == 12.0
+
+
+def test_router_notifies_rejections_once_via_the_risk_event() -> None:
+    sent: list[str] = []
+
+    class Spy(Notifier):
+        def notify(self, message: str, *, critical: bool = False, title: str | None = None) -> bool:
+            sent.append(message)
+            return True
+
+    r = AlertRouter(Bus(), Spy(enabled=False))
+    rep = ExecutionReport(
+        client_order_id=uuid.uuid4(),
+        broker_order_id=None,
+        position_id=None,
+        state=OrderState.REJECTED,
+        filled_lots=Decimal(0),
+        fill_price=None,
+        ts_ns=1,
+        send_ts_ns=None,
+        ack_latency_ms=None,
+        error="NOT_ENOUGH_MONEY",
+    )
+    r.handle(Topic.ORDER_REPORT, rep)  # the raw report no longer notifies
+    r.handle(
+        Topic.RISK_EVENT,
+        RiskEvent(kind=RiskEventKind.ORDER_REJECTED, severity=Severity.WARN, ts_ns=1, message="x"),
+    )
+    assert sent == ["ORDER_REJECTED: x"]

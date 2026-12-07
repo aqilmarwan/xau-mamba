@@ -47,6 +47,9 @@ from engine.contracts import (
     Position,
     RiskAction,
     RiskActionKind,
+    RiskEvent,
+    RiskEventKind,
+    Severity,
     Signal,
     Topic,
     WorkingOrder,
@@ -246,6 +249,30 @@ class OrderManager:
                 exec_id=f"local:{order.intent.client_order_id}:{state}",
             ),
         )
+        if state is OrderState.REJECTED:
+            self._rejected(order, error)
+
+    def _rejected(self, order: ManagedOrder, reason: str | None) -> None:
+        """One ``RiskEvent(ORDER_REJECTED)`` per order (CONTRACTS §4): broker rejection,
+        local refusal, not connected, or lost after reconcile (CRITICAL: an order that may
+        have traded is unaccounted for). The alert router notifies from this event."""
+        if order.rejection_reported:
+            return
+        order.rejection_reported = True
+        lost = (reason or "").startswith("LOST_AFTER_RECONCILE")
+        self._bus.publish(
+            Topic.RISK_EVENT,
+            RiskEvent(
+                kind=RiskEventKind.ORDER_REJECTED,
+                severity=Severity.CRITICAL if lost else Severity.WARN,
+                ts_ns=self._clock(),
+                message=(
+                    f"order {order.intent.client_order_id} ({order.intent.side} "
+                    f"{order.intent.order_type} {order.intent.lots}) rejected: "
+                    f"{reason or 'unknown'}"
+                ),
+            ),
+        )
 
     def _validate(self, intent: OrderIntent) -> str | None:
         if not intent.label or len(intent.label) > MAX_LABEL_LEN:
@@ -324,6 +351,8 @@ class OrderManager:
             t = apply_report(order, rep)
             if t.note:
                 log.info("order %s: %s", rep.client_order_id, t.note)
+            if t.changed and t.after is OrderState.REJECTED:
+                self._rejected(order, rep.error)
             if not was_acked and rep.ack_latency_ms is not None:
                 self._latency("send_to_ack", rep.ack_latency_ms)
             if (

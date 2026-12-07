@@ -334,3 +334,82 @@ async def test_refused_deal_history_falls_back_to_lost_rule(h: Harness) -> None:
     h.broker.advance(1_500)
     await h.until(lambda: order.state is OrderState.REJECTED)
     assert order.error == "LOST_AFTER_RECONCILE"
+
+
+# ------------------------------------------------------------- ORDER_REJECTED risk events (Wave 3)
+
+
+def rejected_events(h: Harness) -> list[RiskEvent]:
+    return [
+        e
+        for e in h.of(Topic.RISK_EVENT)
+        if isinstance(e, RiskEvent) and e.kind is RiskEventKind.ORDER_REJECTED
+    ]
+
+
+async def test_broker_rejection_publishes_one_order_rejected_event(h: Harness) -> None:
+    # duplicated delivery AND two channels (execution event + correlated order error)
+    h.broker.script_next(OrderScript(reject="NOT_ENOUGH_MONEY", duplicate=True))
+    i1 = make_intent()
+    await h.om.submit(i1)
+    await h.until(lambda: h.om.orders[i1.client_order_id].state is OrderState.REJECTED)
+    await h.until(lambda: bool(rejected_events(h)))
+    evs = rejected_events(h)
+    assert len(evs) == 1
+    from engine.contracts import Severity
+
+    assert evs[0].severity is Severity.WARN
+    assert str(i1.client_order_id) in evs[0].message
+    assert "NOT_ENOUGH_MONEY" in evs[0].message
+
+
+async def test_local_refusal_and_not_connected_each_publish_one_warning(h: Harness) -> None:
+    from engine.contracts import Severity
+
+    bad = make_intent(n=1, sl="2660.00", tp="2670.00")  # refused by the gateway, never sent
+    assert await h.om.submit(bad) is SubmitResult.REFUSED_LOCAL
+    assert await h.om.submit(bad) is SubmitResult.DUPLICATE  # no second event
+    h.broker.script_next(OrderScript(disconnect=DisconnectAt.BEFORE_BROKER))
+    i2 = make_intent(n=2)
+    assert await h.om.submit(i2) is SubmitResult.NOT_CONNECTED
+    evs = rejected_events(h)
+    assert len(evs) == 2
+    assert all(e.severity is Severity.WARN for e in evs)
+    assert str(bad.client_order_id) in evs[0].message
+    assert "NOT_CONNECTED" in evs[1].message
+
+
+async def test_lost_order_is_a_critical_rejection(h: Harness) -> None:
+    from engine.contracts import Severity
+
+    h.broker.script_next(OrderScript(reject="X", reject_via=RejectVia.ORDER_ERROR_UNCORRELATED))
+    i1 = make_intent(n=1)
+    await h.om.submit(i1)
+    h.broker.advance(2_500)
+    await h.om.check_timers()
+    order = h.om.orders[i1.client_order_id]
+    await h.until(lambda: order.missed_reconciles >= 1)
+    h.broker.advance(1_500)
+    await h.until(lambda: order.state is OrderState.REJECTED)
+    evs = rejected_events(h)
+    assert len(evs) == 1
+    assert evs[0].severity is Severity.CRITICAL
+    assert "LOST_AFTER_RECONCILE" in evs[0].message
+
+
+async def test_cancelled_and_expired_orders_publish_no_rejection(tmp_path: Path) -> None:
+    h = await make_harness(tmp_path)
+    try:
+        far = dict(limit_price="2600.00", sl="2590.00", tp="2620.00")
+        i1 = make_intent(Side.BUY, OrderType.LIMIT, n=1, **far)  # type: ignore[arg-type]
+        i2 = make_intent(Side.BUY, OrderType.LIMIT, n=2, ttl_ms=1_000, **far)  # type: ignore[arg-type]
+        await h.om.submit(i1)
+        await h.om.submit(i2)
+        await h.until(lambda: h.om.orders[i1.client_order_id].state is OrderState.ACCEPTED)
+        await h.om.cancel_order(h.om.orders[i1.client_order_id].broker_order_id or 0, "test")
+        h.broker.advance(2_000)  # broker-side GTD expiry of i2
+        await h.until(lambda: h.om.orders[i1.client_order_id].state is OrderState.CANCELLED)
+        await h.until(lambda: h.om.orders[i2.client_order_id].state is OrderState.EXPIRED)
+        assert rejected_events(h) == []
+    finally:
+        await h.close()
