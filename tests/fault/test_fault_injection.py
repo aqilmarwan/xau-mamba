@@ -2,9 +2,9 @@
 §12. Every test drives the real engine (``engine.main``) against the fake Open API broker
 through ``tests/fault/harness.py``.
 
-All tests are ``xfail(strict=True)`` until broker-connectivity's T2.1-T2.3 and the lead's
-T2.4 (main.py) land. Then the marker is removed per test, and any real failure goes to the
-owner.
+The suite was written ``xfail(strict=True)`` before main.py existed; T2.1-T2.4 have landed
+and every scenario passes against the real engine, so the markers are gone. A failure here
+is a real regression: report it to the owner.
 """
 
 from __future__ import annotations
@@ -23,11 +23,6 @@ from tests.fault.harness import (
     kill_flag,
     labels,
     received_per_signal,
-)
-
-pytestmark = pytest.mark.xfail(
-    strict=True,
-    reason="awaiting T2.1-T2.3 (broker-connectivity) and T2.4 engine.main.build_engine (lead)",
 )
 
 D = Decimal
@@ -139,7 +134,8 @@ async def test_kill_switch_flattens_in_under_2s_and_survives_restart(tmp_path: P
     """BRIEF §5.2 kill switch: cancel all pending, close all at market, stop the strategy loop,
     write a persistent flag; restart needs a manual reset. BRIEF §10 Phase 4: flat in < 2 s."""
     h = FaultHarness(tmp_path)
-    pid = h.broker.seed_position(Side.BUY, "0.01", "1995.00", sl="1990.00", tp="2010.00")
+    # In profit with SL at breakeven, so a LIMIT add is allowed (BRIEF §5.1 add-on rule).
+    pid = h.broker.seed_position(Side.BUY, "0.01", "1995.00", sl="1995.00", tp="2010.00")
     await h.start()
     try:
         h.signal(Side.BUY, OrderType.LIMIT, limit_offset=D(20))  # rests: a working order
@@ -186,7 +182,10 @@ async def test_small_clock_skew_does_not_block_trading(tmp_path: Path) -> None:
     try:
         h.signal(Side.BUY)
         await h.wait_until(lambda: h.placed() == 1, timeout_s=5)
-        assert RiskEventKind.STALE_DATA not in h.event_kinds()
+        trading = len(h.events)  # the startup STALE_DATA (no tick yet) is not about skew
+        await h.run_for(7)  # longer than stale_after_seconds with skewed broker timestamps
+        later = {e.kind for e in h.events[trading:]}
+        assert RiskEventKind.STALE_DATA not in later
     finally:
         await h.stop()
 

@@ -710,6 +710,30 @@ async def test_one_closed_trade_per_fully_closed_position() -> None:
     assert trade.pnl_net == trade.pnl_gross - trade.costs
 
 
+async def test_deals_since_reports_a_trade_made_while_disconnected() -> None:
+    """ADR-017: deal history resolves an unknown outcome, including a trade that opened AND
+    closed while the link was down (execution review X-1)."""
+    broker = await ready()
+    t0 = broker.now_ns
+    broker.script_next(OrderScript(disconnect=DisconnectAt.AFTER_BROKER_SILENT))
+    intent = make_intent(Side.BUY, sl="2640.00", tp="2670.00")
+    await broker.place(intent)
+    broker.tick("2639.00", "2639.20", dt_ms=100)  # SL hit while disconnected
+    await broker.connect()
+    positions, working = await broker.reconcile()
+    assert (positions, working) == ([], [])  # reconcile alone cannot see it
+    opening, closing = await broker.deals_since(t0)
+    assert (opening.label, closing.label) == (intent.label, intent.label)
+    assert opening.position_id == closing.position_id
+    assert not opening.closes_position
+    assert closing.closes_position
+    assert opening.gross_pnl is None
+    assert closing.gross_pnl is not None
+    assert closing.gross_pnl < 0
+    assert opening.commission == D("-0.04")  # negative = charged
+    assert await broker.deals_since(closing.ts_ns + 1) == []
+
+
 async def test_seeded_position_is_found_by_reconcile() -> None:
     broker = FakeBroker()
     pid = broker.seed_position(Side.SELL, "0.02", "2655.00", sl="2665.00", tp="2640.00")
@@ -747,6 +771,31 @@ async def test_clock_skew_shifts_broker_timestamps() -> None:
     broker = await ready(clock_skew_ns=-250_000_000)
     t = broker.tick("2651.00", "2651.20", dt_ms=100)
     assert t.recv_ts_ns - t.ts_ns == 250_000_000
+
+
+async def test_connect_after_close_opens_a_fresh_session_on_the_same_account() -> None:
+    """An engine restart: Engine.stop() closes the client; the next connect() is a new
+    session to the same broker account (state kept, fresh streams, reconcile required)."""
+    broker = await ready()
+    await broker.place(make_intent())
+    old_events = broker.events()
+    old_ticks = broker.subscribe_ticks(41)
+    await broker.close()
+    assert [e async for e in old_events] != []  # the old iterator ends (after its backlog)
+    assert [t async for t in old_ticks] == []
+    with pytest.raises(NotConnected):
+        await broker.account_state()
+
+    await broker.connect()
+    assert broker.events() is not old_events
+    await broker.place(make_intent(n=2))  # before reconcile: flagged
+    assert any("before reconcile" in v for v in broker.violations)
+    positions, _ = await broker.reconcile()
+    assert len(positions) == 2
+    new_ticks = broker.subscribe_ticks(41)
+    t = broker.tick("2651.00", "2651.20", dt_ms=100)
+    assert await asyncio.wait_for(anext(new_ticks), 1) == t
+    assert any(isinstance(e, AccountState) for e in broker.drain_events())
 
 
 async def test_time_cannot_go_backwards() -> None:

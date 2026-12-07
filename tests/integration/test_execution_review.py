@@ -1,15 +1,14 @@
 """Failing tests for docs/reviews/execution_review.md findings (owner: qa-verifier, T2.11).
 
 Each test is ``xfail(strict=True)`` with the finding id and owner until the owner fixes it;
-the marker is then removed. Uses broker-connectivity's component harness (order manager +
-portfolio + session wired to the fake broker), i.e. the real execution code.
+the marker is then removed (X-1 and X-3 are FIXED: their tests now guard against regressions). Uses
+broker-connectivity's component harness (order manager + portfolio + session wired to the
+fake broker), i.e. the real execution code.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-
-import pytest
 
 from engine.contracts import ClosedTrade, OrderState, RiskAction, RiskActionKind, Side, Topic
 from engine.ops.kill_switch import KillSwitch
@@ -21,9 +20,6 @@ from tests.unit.orders.harness import Harness, make_harness
 # ------------------------------------------------------------------------------- X-1
 
 
-@pytest.mark.xfail(
-    strict=True, reason="X-1 (lead contract + broker-connectivity): no deal history on reconcile"
-)
 async def test_x1_trade_opened_and_closed_during_an_outage_is_not_declared_lost(
     tmp_path: Path,
 ) -> None:
@@ -75,7 +71,6 @@ def _switch(h: Harness, flag: Path) -> KillSwitch:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="X-3 (broker-connectivity): kill latch never re-flattens")
 async def test_x3_later_kill_actions_flatten_exposure_that_appears_after_the_kill(
     tmp_path: Path,
 ) -> None:

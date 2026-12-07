@@ -107,6 +107,7 @@ from uuid import UUID
 from engine.contracts import (
     AccountState,
     ClosedTrade,
+    Deal,
     ExecutionReport,
     LeverageTier,
     OrderIntent,
@@ -233,6 +234,7 @@ class FakeDeal:
     reason: Literal["fill", "close", "sl", "tp", "stop_out"]
     commission: Decimal
     pnl_gross: Decimal  # 0 for opening deals
+    label: str | None = None  # the position's label (OrderIntent.label) when known
 
 
 @dataclass(frozen=True)
@@ -436,9 +438,11 @@ class FakeBroker:
 
     async def connect(self) -> None:
         """(Re)connect and (re)authorise. Refreshes an expired token unless
-        ``refresh_fails``. Every connect requires a ``reconcile()`` before new orders."""
+        ``refresh_fails``. Every connect requires a ``reconcile()`` before new orders.
+        After ``close()`` this opens a NEW client session to the same account (an engine
+        restart): fresh ``events()`` and tick streams; broker state is kept (``reopen``)."""
         if self.closed:
-            raise NotConnectedError("gateway closed")
+            self.reopen()
         if not self.token_valid:
             if self.refresh_fails:
                 raise TokenExpiredError("connect", "token refresh failed")
@@ -561,6 +565,34 @@ class FakeBroker:
         self.reconcile_count += 1
         return self.positions_view(), self.working_orders_view()
 
+    async def deals_since(self, ts_ns: int) -> list[Deal]:
+        """Executions at or after ``ts_ns`` (broker clock), chronological, like
+        ``ProtoOADealListReq`` (ADR-017). Commission is negative when charged."""
+        self._request("deals_since")
+        out: list[Deal] = []
+        for d in self.deals:
+            ts = max(0, d.ts_ns + self.clock_skew_ns)
+            if ts < ts_ns:
+                continue
+            closing = d.kind == "close"
+            out.append(
+                Deal(
+                    deal_id=d.deal_id,
+                    order_id=d.broker_order_id,
+                    position_id=d.position_id,
+                    label=d.label,
+                    side=d.side,
+                    lots=d.lots,
+                    price=d.price,
+                    ts_ns=ts,
+                    commission=-d.commission,
+                    closes_position=closing,
+                    gross_pnl=d.pnl_gross if closing else None,
+                    swap=Decimal(0) if closing else None,
+                )
+            )
+        return out
+
     def events(self) -> AsyncIterator[Event]:
         """The single client-side event stream (like one socket). Ends on ``close()``."""
         return self._events
@@ -614,6 +646,20 @@ class FakeBroker:
             raise ValueError("time cannot go backwards")
         self._advance_clock(ms * NS_PER_MS)
         self._flush()
+
+    def reopen(self) -> None:
+        """A NEW client (e.g. the engine restarted) for the same broker account after
+        ``close()``; ``connect()`` calls it automatically. Broker state (positions, orders,
+        deals, balance) is kept; the old client's event and tick streams stay ended and
+        undelivered events are lost. ``reconcile()`` is needed again, as after any connect."""
+        if not self.closed:
+            return
+        self.closed = False
+        self.connected = False
+        while self._pending:
+            self.lost_events.append(heapq.heappop(self._pending).event)
+        self._events = _Stream()
+        self._tick_streams = []
 
     def disconnect(self) -> None:
         """Drop the connection. Undelivered events are lost (``lost_events``)."""
@@ -1046,6 +1092,7 @@ class FakeBroker:
                 reason,
                 commission,
                 pnl,
+                pos.label if (pos := self._positions.get(position_id)) else None,
             )
         )
         return deal_id

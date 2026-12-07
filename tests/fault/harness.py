@@ -146,6 +146,7 @@ class FaultHarness:
         self.gates: list[GateStatus] = []
         self._recorder: asyncio.Task[None] | None = None
         self._n_signals = 0
+        self._decisions_before: dict[Signal, int] = {}
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -256,6 +257,7 @@ class FaultHarness:
             confidence=0.5,
             reason=f"fault-suite signal {self._n_signals}",
         )
+        self._decisions_before[sig] = len(self.decisions)
         self.engine.bus.publish(Topic.SIGNAL, sig)
         return sig
 
@@ -265,8 +267,9 @@ class FaultHarness:
         return {e.kind for e in self.events}
 
     def decision_for(self, sig: Signal) -> RiskDecision | None:
-        """The decision published right after ``sig`` (decisions carry the signal's SL/TP)."""
-        for d in self.decisions:
+        """The first decision published after ``sig`` that carries its SL/TP (signals are
+        evaluated in order by the single risk loop)."""
+        for d in self.decisions[self._decisions_before.get(sig, 0) :]:
             if d.sl == sig.sl and d.tp == sig.tp:
                 return d
         return None
