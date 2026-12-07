@@ -28,6 +28,8 @@ class SymbolSpec:  symbol_id: int; name: str; digits: int; pip_position: int
                    contract_size: Dec                  # oz per 1.00 lot
                    min_lots: Dec; step_lots: Dec; max_lots: Dec
                    commission_per_lot_side: Dec        # USD per 1.00 lot per side
+                   min_commission_per_side: Dec | None = None   # additive (ADR-014)
+                   # cost per side = max(commission_per_lot_side x lots, min_commission_per_side)
                    leverage_tiers: list[LeverageTier]
                    schedule: list[SessionInterval]
                    fix_symbol_id: int | None = None   # additive: FIX QUOTE symbol id (tag 55), via 35=x
@@ -45,6 +47,7 @@ class Position:
     sl: Dec | None; tp: Dec | None        # None = broker reports it UNPROTECTED (possible under FIX)
     unrealized_pnl: Dec; opened_ts_ns: TsNs
     strategy_id: str | None               # None if unknown (found by reconciliation)
+    label: str | None = None              # additive (ADR-014): broker label = OrderIntent.label
 class WorkingOrder:                       # a pending order as the broker reports it
     broker_order_id: int; client_order_id: UUID | None; position_id: int | None
     side: Side; order_type: OrderType; lots: Dec; price: Dec | None
@@ -83,6 +86,11 @@ class ExecutionReport:
     exec_id: str | None = None            # additive: de-duplication key
 ```
 - `exec_id`: a unique key per execution event, used to drop duplicates (findings §6). Open API: fills use `oa:deal:{dealId}`; other events use `oa:{executionType}:{orderId}:{order.utcLastUpdateTimestamp}` (falling back to the position's timestamp when there is no order).
+- **Fill semantics (ADR-014):** `filled_lots` is **cumulative** for the order (Open API `executedVolume`), and `fill_price` is the **volume-weighted average** price of all fills so far. "SL/TP cover the filled volume" means they cover `filled_lots`.
+- **Broker-originated closes (ADR-014)** (SL/TP trigger, Smart Stop Out, `close_position`) have no intent of ours:
+  - a **full** close is reported as `CLOSED` with the **opening** intent's `client_order_id` (or `uuid5(NAMESPACE_OID, f"position:{position_id}")` when unknown);
+  - a **partial** close is reported as `FILLED` with `client_order_id = uuid5(NAMESPACE_OID, f"order:{closing_order_id}")` and `filled_lots` = lots closed;
+  - a broker stop-out also sets `error = "SMART_STOP_OUT"`.
 - `ProtoOAOrderErrorEvent` carries no `clientOrderId`: the transport correlates it by the request's `clientMsgId`, so the order manager keeps a `clientMsgId -> client_order_id` map. (For reference only, since FIX is not used for orders: cTrader FIX sends no ExecID (17), so a FIX transport would use `"{OrderID}:{ExecType}:{OrdStatus}:{CumQty}:{TransactTime}"`.)
 - `OrderIntent.ttl_ms`: the transport sets the broker-side expiry where the API supports it (Open API `expirationTimestamp`), and the order manager **also** cancels locally at the TTL as a backstop.
 
@@ -117,6 +125,11 @@ class BrokerGateway(Protocol):            # ONE implementation (ADR-009): Open A
     async def amend_sltp(self, position_id: int, sl: Decimal, tp: Decimal) -> None
     async def reconcile(self) -> tuple[list[Position], list[WorkingOrder]]
     def events(self) -> AsyncIterator[ExecutionReport | AccountState]
+    # Errors (ADR-014): gateway methods raise the types in engine/transport/errors.py
+    # (BrokerError base): NotConnected (raised before anything is sent), ConnectionLost and
+    # RequestTimeout (OUTCOME UNKNOWN: never retry, reconcile first), OpenApiError(code),
+    # TradingNotPermitted (refused locally, nothing sent), FatalSessionError (stop). Fakes
+    # must raise the same types.
 
 class Strategy(Protocol):                 # pure: no I/O
     strategy_id: str
@@ -164,6 +177,7 @@ class SharpeGate(Protocol):
 | `connection` | `ConnectionStatus {state: connected\|reconnecting\|down, ts_ns, link: openapi\|fix_trade\|fix_quote}` |
 | `gate` | `GateStatus {strategy_id, enabled, rolling_sharpe: float\|None, n_trades, threshold, min_trades, rank: int\|None, ts_ns}` |
 | `kill` | `KillState {killed: bool, reason: str\|None, ts_ns}` (additive) |
+| `trade.closed` | `ClosedTrade`: published once when a position is fully closed (additive, ADR-012; lossless) |
 
 Semantics:
 - `bus.publish(topic, payload)` is synchronous and never blocks. A payload of the wrong type raises `TypeError`.
@@ -175,6 +189,7 @@ Semantics:
 ## 7. API (owner of implementation: dashboard)
 REST:
 - `GET /state`: account, positions, open orders, market, gate, kill flag
+- `GET /limits`: read-only view of the risk thresholds from the locked `risk.yaml` that the UI draws (additive, ADR-012)
 - `GET /trades?from&to`
 - `GET /equity?from&to`
 - `GET /risk-events?limit`

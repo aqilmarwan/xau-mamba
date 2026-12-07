@@ -212,6 +212,12 @@ class StorageConfig(_Frozen):
 class BacktestConfig(_Frozen):
     latency_ms: int = Field(ge=0)
     slippage_points: Decimal = Field(ge=0)
+    latency_jitter_ms: int = Field(default=0, ge=0)
+    limit_through_points: Decimal | None = Field(default=None, gt=0)  # None = one price step
+    tp_fill: Literal["worse_of_next_tick", "limit_price"] = "worse_of_next_tick"
+    marketable_limit: Literal["reject", "fill_at_market"] = "reject"  # UNVERIFIED on cTrader
+    market_sltp: Literal["relative", "absolute"] = "relative"
+    broker_stop_out_pct: Decimal = Field(default=Decimal(50), gt=0)
 
 
 class StrategyConfig(_Frozen):

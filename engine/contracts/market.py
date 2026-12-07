@@ -68,6 +68,9 @@ class SymbolSpec(Contract):
     step_lots: Dec
     max_lots: Dec
     commission_per_lot_side: Dec  # USD per 1.00 lot per side
+    # Additive (ADR-014): broker minimum commission per deal side, USD. None = no minimum.
+    # Cost per side = max(commission_per_lot_side x lots, min_commission_per_side).
+    min_commission_per_side: Dec | None = None
     leverage_tiers: list[LeverageTier]
     schedule: list[SessionInterval]
     # Additive (ADR-006): broker-specific FIX symbol id (tag 55), resolved at runtime via

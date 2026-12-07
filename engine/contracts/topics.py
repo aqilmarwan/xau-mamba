@@ -7,7 +7,7 @@ from typing import Final
 
 from pydantic import BaseModel
 
-from engine.contracts.account import AccountState, PositionsSnapshot
+from engine.contracts.account import AccountState, ClosedTrade, PositionsSnapshot
 from engine.contracts.market import Bar, Tick
 from engine.contracts.orders import ExecutionReport, OrderIntent, RiskDecision, Signal
 from engine.contracts.risk import RiskAction, RiskEvent
@@ -29,6 +29,7 @@ class Topic(StrEnum):
     CONNECTION = "connection"
     GATE = "gate"
     KILL = "kill"  # additive: kill-switch state changes
+    TRADE_CLOSED = "trade.closed"  # additive (ADR-012): a position fully closed
 
 
 TOPIC_PAYLOAD: Final[dict[Topic, type[BaseModel]]] = {
@@ -46,6 +47,7 @@ TOPIC_PAYLOAD: Final[dict[Topic, type[BaseModel]]] = {
     Topic.CONNECTION: ConnectionStatus,
     Topic.GATE: GateStatus,
     Topic.KILL: KillState,
+    Topic.TRADE_CLOSED: ClosedTrade,
 }
 
 LOSSY_TOPICS: Final[frozenset[Topic]] = frozenset({Topic.TICK, Topic.BAR, Topic.LATENCY})

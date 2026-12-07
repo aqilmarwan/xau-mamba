@@ -33,6 +33,10 @@ class Position(Contract):
     unrealized_pnl: Dec
     opened_ts_ns: TsNs
     strategy_id: str | None  # None if unknown (e.g. found by reconciliation)
+    # Additive (ADR-014): the broker-side label copied from OrderIntent.label at placement
+    # (Open API tradeData.label). Lets reconciliation attribute a position that filled while
+    # disconnected to the lost intent, instead of resending (BRIEF §12) or orphaning it.
+    label: str | None = None
 
 
 class WorkingOrder(Contract):

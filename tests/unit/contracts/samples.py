@@ -66,6 +66,7 @@ POSITION = Position(
     unrealized_pnl=D("0.35"),
     opened_ts_ns=T0,
     strategy_id="momentum_v1",
+    label="momentum_v1",
 )
 WORKING = WorkingOrder(
     broker_order_id=555,
@@ -104,6 +105,7 @@ ALL_SAMPLES: list[BaseModel] = [
         step_lots=D("0.01"),
         max_lots=D("50"),
         commission_per_lot_side=D("3.5"),
+        min_commission_per_side=D("0.01"),
         leverage_tiers=[LeverageTier(notional_upto=D("1000000"), leverage=500)],
         schedule=[SessionInterval(start_s=82800, end_s=165600)],
     ),
@@ -121,7 +123,7 @@ ALL_SAMPLES: list[BaseModel] = [
         peak_equity=D("126"),
     ),
     POSITION,
-    POSITION.model_copy(update={"sl": None, "tp": None, "strategy_id": None}),
+    POSITION.model_copy(update={"sl": None, "tp": None, "strategy_id": None, "label": None}),
     WORKING,
     ClosedTrade(
         position_id=101,

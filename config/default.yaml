@@ -49,6 +49,12 @@ storage:
 backtest:
   latency_ms: 200
   slippage_points: 0.05        # USD per oz, conservative default until measured
+  latency_jitter_ms: 0         # extra uniform [0, jitter] ms per order (seeded)
+  limit_through_points: null   # null = one price step: a limit fills only if traded THROUGH
+  tp_fill: worse_of_next_tick  # worse_of_next_tick | limit_price
+  marketable_limit: reject     # reject | fill_at_market (UNVERIFIED on cTrader; conservative)
+  market_sltp: relative        # relative | absolute (matches the gateway: relative for MARKET)
+  broker_stop_out_pct: 50      # simulated Smart Stop Out level (BRIEF §3)
 
 strategies:
   momentum_v1:
