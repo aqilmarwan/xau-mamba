@@ -32,7 +32,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from walkforward_study import datasets, summarize
+from walkforward_study import add_data_args, datasets_from_args, summarize
 
 from backtest.montecarlo import KillThresholds, day_blocks, run_monte_carlo
 from backtest.output import to_jsonable
@@ -118,10 +118,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--mc-paths", type=int, default=10_000)
     ap.add_argument("--mc-days", type=int, default=250)
-    ap.add_argument("--days", type=int, default=56, help="must match the study")
-    ap.add_argument("--rate-scale", type=float, default=0.5, help="must match the study")
-    ap.add_argument("--commission", type=Decimal, default=Decimal("3.5"))
-    ap.add_argument("--leverage", type=int, default=500)
+    add_data_args(ap)
     args = ap.parse_args()
     t0 = time.time()
 
@@ -131,18 +128,13 @@ def main() -> None:
     )
     segments = tuple((int(a), int(b), dict(p)) for a, b, p in oos_meta["segments"])
     oos_start = oos_meta["data"]["trade_start_ns"]
-    a = study.get("args", {})
-    days = int(a.get("days", args.days))
-    rate = float(a.get("rate_scale", args.rate_scale))
-    comm = Decimal(str(a.get("commission", args.commission)))
-    lev = int(a.get("leverage", args.leverage))
     cfg = load_config()
-    spec, regime_src, null_src = datasets(days, rate, comm, lev)
+    spec, regime_src, null_src, _ = datasets_from_args(args)
     fp = load_ticks(regime_src).fingerprint()
     if not args.study_dir.name.endswith(fp[:10]):
         raise SystemExit(f"dataset fingerprint {fp[:10]} does not match {args.study_dir.name}")
     settings = BacktestSettings.from_config(
-        cfg.engine.backtest, initial_capital=Decimal(125), timeframes=tuple(cfg.engine.timeframes)
+        cfg.engine.backtest, initial_capital=args.capital, timeframes=tuple(cfg.engine.timeframes)
     )
     base = study["base_params"]
 
@@ -188,7 +180,7 @@ def main() -> None:
             mc = (
                 run_monte_carlo(
                     blocks,
-                    125.0,
+                    float(args.capital),
                     thr,
                     n_paths=args.mc_paths,
                     horizon_days=args.mc_days,
@@ -223,7 +215,11 @@ def main() -> None:
     out = {
         "DATA_SOURCE": "SYNTHETIC ONLY; after costs; risk.yaml untouched (in-memory copies)",
         "study": args.study_dir.name,
-        "mc": {"paths": args.mc_paths, "horizon_trading_days": args.mc_days, "start_usd": 125},
+        "mc": {
+            "paths": args.mc_paths,
+            "horizon_trading_days": args.mc_days,
+            "start_usd": float(args.capital),
+        },
         "rows": rows,
         "runtime_s": round(time.time() - t0),
     }

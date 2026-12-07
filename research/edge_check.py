@@ -28,7 +28,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from walkforward_study import datasets, summarize
+from walkforward_study import add_data_args, datasets_from_args, summarize
 
 from backtest.metrics import gate_replay
 from backtest.output import to_jsonable
@@ -44,10 +44,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="constant-size edge measurement (SYNTHETIC)")
     ap.add_argument("--study-dir", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=None)
-    ap.add_argument("--days", type=int, default=56)
-    ap.add_argument("--rate-scale", type=float, default=0.5)
-    ap.add_argument("--commission", type=Decimal, default=Decimal("3.5"))
-    ap.add_argument("--leverage", type=int, default=500)
+    add_data_args(ap)
     args = ap.parse_args()
     t0 = time.time()
 
@@ -58,9 +55,7 @@ def main() -> None:
     segments = tuple((int(a), int(b), dict(p)) for a, b, p in oos_meta["segments"])
     oos_start = int(oos_meta["data"]["trade_start_ns"])
     cfg = load_config()
-    spec, regime_src, null_src = datasets(
-        args.days, args.rate_scale, args.commission, args.leverage
-    )
+    spec, regime_src, null_src, _ = datasets_from_args(args)
     fp = load_ticks(regime_src).fingerprint()
     if not args.study_dir.name.endswith(fp[:10]):
         raise SystemExit(f"dataset fingerprint {fp[:10]} does not match {args.study_dir.name}")

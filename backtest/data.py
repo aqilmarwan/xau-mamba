@@ -196,3 +196,23 @@ def write_ticks_parquet(
         pq.write_table(table, path)
         written.append(path)
     return written
+
+
+def infer_digits(root: Path, symbol: str, sample: int = 2000) -> int | None:
+    """Price digits inferred from recorded Decimal prices (string or decimal128 columns): the
+    largest number of significant decimals seen in up to ``sample`` bid/ask values of the first
+    file. None if there are no files or the prices are floats (then digits must come from the
+    SymbolSpec)."""
+    files = sorted((root / symbol).glob("date=*/*.parquet"))
+    if not files:
+        return None
+    t = pq.read_table(files[0], columns=["bid", "ask"])
+    if pa.types.is_floating(t["bid"].type):
+        return None
+    digits = 0
+    for col in ("bid", "ask"):
+        for v in t[col].to_pylist()[:sample]:
+            exp = Decimal(str(v)).normalize().as_tuple().exponent
+            if isinstance(exp, int):
+                digits = max(digits, -exp)
+    return digits

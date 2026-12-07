@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -45,8 +46,10 @@ from backtest.synthetic import (
     daily_break_schedule,
 )
 from backtest.walkforward import (
+    DataSource,
     Job,
     JobPool,
+    ParquetSource,
     SyntheticSource,
     load_ticks,
     make_folds,
@@ -57,6 +60,7 @@ from backtest.walkforward import (
 )
 from engine.config import REPO_ROOT, GateConfig, load_config
 from engine.contracts import SymbolSpec
+from engine.market_data.spec_archive import SpecArchive
 from engine.strategies.momentum_v1 import MomentumV1Params
 
 NS = 1_000_000_000
@@ -157,13 +161,24 @@ def weekly_news(start_ns: int, days: int) -> tuple[int, ...]:
 
 
 def datasets(
-    days: int, rate_scale: float, commission: Decimal, leverage: int
+    days: int,
+    rate_scale: float,
+    commission: Decimal,
+    leverage: int,
+    *,
+    spec: SymbolSpec | None = None,
 ) -> tuple[SymbolSpec, SyntheticSource, SyntheticSource]:
-    """The study's SYNTHETIC spec and datasets (shared with research/sizing_study.py)."""
-    spec = synthetic_spec(commission, leverage)
-    schedule = daily_break_schedule(21 * 3600, 3600)
+    """The study's SYNTHETIC spec and datasets (shared with sizing_study / edge_check). With
+    ``spec`` (recorded mode) the synthetic markets use its digits and schedule."""
+    spec = spec or synthetic_spec(commission, leverage)
+    schedule = tuple(spec.schedule) or daily_break_schedule(21 * 3600, 3600)
     news = weekly_news(MONDAY_2026_01_05, days)
-    common: dict[str, Any] = {"start_ns": MONDAY_2026_01_05, "days": days, "schedule": schedule}
+    common: dict[str, Any] = {
+        "start_ns": MONDAY_2026_01_05,
+        "days": days,
+        "schedule": schedule,
+        "digits": spec.digits,
+    }
     regime_src = SyntheticSource(
         SyntheticConfig(seed=11, regimes=regimes(rate_scale, True), news_ns=news, **common),
         label="SYNTHETIC regime-switching (with trend drift)",
@@ -175,17 +190,64 @@ def datasets(
     return spec, regime_src, null_src
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description="momentum_v1 walk-forward study (SYNTHETIC)")
+def add_data_args(ap: argparse.ArgumentParser) -> None:
+    """Data-source flags shared by walkforward_study, sizing_study and edge_check."""
     ap.add_argument("--days", type=int, default=56, help="calendar days of synthetic data")
     ap.add_argument("--rate-scale", type=float, default=0.5, help="synthetic tick-rate scale")
+    ap.add_argument("--commission", type=Decimal, default=Decimal("3.5"), help="SYNTHETIC only")
+    ap.add_argument("--leverage", type=int, default=500, help="SYNTHETIC spec only")
+    ap.add_argument(
+        "--recorded-ticks", type=Path, default=None, help="RECORDED mode: ticks dir (CONTRACTS §8)"
+    )
+    ap.add_argument("--symbol", default="XAUUSD")
+    ap.add_argument(
+        "--spec", type=Path, default=None, help="RECORDED mode: SymbolSpec JSON (default: archive)"
+    )
+    ap.add_argument("--date-from", type=date.fromisoformat, default=None)
+    ap.add_argument("--date-to", type=date.fromisoformat, default=None, help="inclusive")
+    ap.add_argument("--capital", type=Decimal, default=Decimal(125), help="BRIEF §2: USD 125")
+
+
+def datasets_from_args(
+    args: argparse.Namespace,
+) -> tuple[SymbolSpec, DataSource, SyntheticSource, DataSourceKind]:
+    """(spec, main dataset, synthetic null control, data-source kind)."""
+    if args.recorded_ticks is None:
+        spec, regime, null = datasets(args.days, args.rate_scale, args.commission, args.leverage)
+        return spec, regime, null, DataSourceKind.SYNTHETIC
+    if args.spec is not None:
+        spec = SymbolSpec.model_validate_json(args.spec.read_text())
+    else:
+        if args.date_from is None:
+            raise SystemExit("--recorded-ticks needs --spec or --date-from (spec archive lookup)")
+        t0 = int(datetime(*args.date_from.timetuple()[:3], tzinfo=UTC).timestamp()) * 10**9
+        archived = SpecArchive(args.recorded_ticks, args.symbol).at(t0)
+        if archived is None:
+            raise SystemExit("no --spec and no archived spec snapshot at --date-from")
+        spec = archived
+    src = ParquetSource(
+        root=str(args.recorded_ticks.resolve()),
+        symbol=args.symbol,
+        digits=spec.digits,
+        start=args.date_from,
+        end=args.date_to,
+        label=f"RECORDED {args.symbol} {args.date_from or 'start'}..{args.date_to or 'end'}",
+    )
+    _, _, null = datasets(args.days, args.rate_scale, args.commission, args.leverage, spec=spec)
+    return spec, src, null, DataSourceKind.RECORDED
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="momentum_v1 walk-forward study")
+    add_data_args(ap)
     ap.add_argument("--train-days", type=int, default=10)
     ap.add_argument("--test-days", type=int, default=5)
     ap.add_argument("--min-select-trades", type=int, default=30)
     ap.add_argument("--workers", type=int, default=None)
-    ap.add_argument("--commission", type=Decimal, default=Decimal("3.5"), help="USD/lot/side")
-    ap.add_argument("--leverage", type=int, default=500)
     ap.add_argument("--mc-paths", type=int, default=10_000)
+    ap.add_argument(
+        "--runs-dir", type=Path, default=None, help="output root (default: storage.runs_dir)"
+    )
     ap.add_argument("--mc-days", type=int, default=250)
     ap.add_argument(
         "--resume",
@@ -202,13 +264,11 @@ def main() -> None:
     base_source = "config/default.yaml" if cfg_params else "PROPOSED_DEFAULTS (config empty)"
     MomentumV1Params.model_validate(base)
 
-    spec, regime_src, null_src = datasets(
-        args.days, args.rate_scale, args.commission, args.leverage
-    )
+    spec, regime_src, null_src, source_kind = datasets_from_args(args)
 
     settings = BacktestSettings.from_config(
         cfg.engine.backtest,
-        initial_capital=Decimal(125),
+        initial_capital=args.capital,
         timeframes=tuple(cfg.engine.timeframes),
     )
     friction_free = replace(settings, frictionless=True, latency_ms=0)
@@ -310,7 +370,7 @@ def main() -> None:
     print(f"batch 1: {len(batch1)} jobs ...", flush=True)
     ticks = load_ticks(regime_src)
     fp = ticks.fingerprint()
-    out_root = REPO_ROOT / cfg.engine.storage.runs_dir
+    out_root = args.runs_dir or REPO_ROOT / cfg.engine.storage.runs_dir
     study_dir = out_root / f"wf-momentum_v1-{fp[:10]}"
     study_dir.mkdir(parents=True, exist_ok=True)
     ckpt = study_dir / "batch1.pkl"
@@ -430,7 +490,7 @@ def main() -> None:
             return None
         return run_monte_carlo(
             blocks,
-            125.0,
+            float(args.capital),
             thr,
             n_paths=args.mc_paths,
             horizon_days=args.mc_days,
@@ -440,15 +500,17 @@ def main() -> None:
 
     spreads = (ticks.ask_pts - ticks.bid_pts) / 10**ticks.digits
     study: dict[str, Any] = {
-        "args": {k: str(v) if isinstance(v, Decimal) else v for k, v in vars(args).items()},
+        "args": {
+            k: str(v) if isinstance(v, Decimal | Path | date) else v for k, v in vars(args).items()
+        },
         "DATA_SOURCE": (
-            "SYNTHETIC ONLY - not evidence about real XAUUSD; final values need recorded ticks"
+            "RECORDED ticks (main dataset); the null control stays SYNTHETIC"
+            if source_kind is DataSourceKind.RECORDED
+            else "SYNTHETIC ONLY - not evidence about real XAUUSD; final values need recorded ticks"
         ),
-        "datasets": {"regime": regime_src.label, "null": null_src.label},
-        "symbol_spec": (
-            f"SYNTHETIC (commission {args.commission}/lot/side, leverage 1:{args.leverage}, "
-            "100 oz/lot)"
-        ),
+        "data_source_kind": source_kind.value,
+        "datasets": {"main": regime_src.label, "null": null_src.label},
+        "symbol_spec": spec.model_dump(mode="json"),
         "base_params": base,
         "base_params_source": base_source,
         "settings": to_jsonable(settings),
@@ -535,7 +597,7 @@ def main() -> None:
             data_fingerprint=fp,
             runs_dir=out_root,
             run_id=f"wf-momentum_v1-{fp[:10]}-{tag}",
-            data_source_kind=DataSourceKind.SYNTHETIC,
+            data_source_kind=source_kind,
             kind=kind,
             extra_meta={
                 "data_source": regime_src.label,

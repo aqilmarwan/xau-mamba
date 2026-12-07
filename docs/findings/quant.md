@@ -321,3 +321,80 @@ Code: `backtest/` (T1.10-T1.14, T2.6). Every choice is the conservative option a
     git directly.
 - Earlier partial evidence ([S7] 7-day smoke `wf-momentum_v1-c0c3cf03cc`) is superseded by
   this report.
+
+### 10.1 Procedure: rerun T2.6 on RECORDED ticks (when T3.2 delivers data)
+
+The final values in §2 come from this procedure, not from the synthetic study.
+
+1. **Prerequisites:**
+   - At least 4 weeks (about 20 trading days) of recorded ticks under `data/ticks/XAUUSD/`
+     (CONTRACTS §8; the recorder's decimal128 Parquet is read directly). More is better: 6
+     folds of 10 + 5 days need about 40 trading days.
+   - The broker `SymbolSpec` valid for that period. The recorder archives it automatically
+     (`engine/market_data/spec_archive.py`:
+     `<ticks_dir>/<SYMBOL>/spec/spec-<ts_ns>.json`, written on every change). The scripts pick
+     the snapshot in force at `--date-from` when `--spec` is omitted. It carries the REAL
+     commission, minimum commission, leverage tiers, schedule and holidays.
+   - Spot-check the data first: no multi-hour gaps inside sessions (the recorder's
+     `gaps.jsonl`), and spreads that look plausible (the `report.md` spread line from §11).
+2. **Walk-forward study** (writes the `-oos_edge` run with `data_source_kind=recorded`, which
+   becomes the ADR-015 gate seed):
+
+       uv run python research/walkforward_study.py --recorded-ticks data/ticks --symbol XAUUSD \
+           --date-from <first day> --date-to <last day> --workers 14   # spec from the archive
+
+   Use `--train-days` / `--test-days` so that there are at least 4 folds. Add `--resume` after
+   an interruption (the checkpoint is only reused if the code is unchanged).
+3. **Sizing and constant-size edge** (same data flags, so the fingerprint check passes):
+
+       uv run python research/sizing_study.py --study-dir research/runs/wf-momentum_v1-<fp> \
+           --recorded-ticks data/ticks --date-from <..> --date-to <..>
+       uv run python research/edge_check.py   --study-dir research/runs/wf-momentum_v1-<fp> \
+           --recorded-ticks data/ticks --date-from <..> --date-to <..>
+
+4. **Read and decide:**
+   - `edge_check.json`: the after-cost constant-size gate Sharpe (stitched OOS) is the edge.
+     Compare it with the frictionless run; is the edge cost-only?
+   - The gate table: the share of trades open at 0.25 / 50.
+   - `sizing_study.json`: P(kill) at USD 125 for each sizing.
+   - Set `max_spread` from the recorded spread median and p75 (`study.json`
+     `spread_usd_percentiles`), confirmed by the max_spread sweep in `edge_check.json`.
+5. **Write up:** replace §0-§5 here with the recorded numbers, tagged [REC]. Send the
+   `sharpe_threshold` / `min_trades` / `max_spread` proposal to the lead for the human gate.
+   Never edit `risk.yaml`.
+
+The synthetic null market is kept as a pipeline control in recorded mode (it uses the spec's
+digits and schedule). A recorded run must still show it negative after costs.
+
+## 11. Weekly live (demo) vs backtest report (T3.3)
+
+    uv run python research/live_vs_backtest.py --from <Mon> --to <Fri>    # [--spec <json>]
+
+- Reads the engine's SQLite store READ-ONLY and the recorded ticks for those UTC dates.
+- Re-runs momentum_v1 (config params, real risk engine, the same costs and fill model) on the
+  same ticks, starting from the live equity at the start of the week. The SymbolSpec is the
+  archived snapshot in force at the start of the week; the report warns if the spec changed
+  during the week.
+- Writes `research/runs/live-vs-bt-momentum_v1-<from>_<to>/report.{json,md}`.
+- Runs cleanly with no database, no ticks or no spec; the missing parts are reported with the
+  reason.
+
+The report covers:
+
+| Item | What is compared |
+|---|---|
+| Trades | count, per-trade gate Sharpe (A17, after costs), win rate and net P&L, live vs backtest |
+| Slippage | MARKET-type fills against the quote at the fill time (vs `slippage_points` 0.05), and against the decision quote (includes the latency drift); LIMIT fills against the limit price (the model assumes exactly the limit) |
+| Latency | per-stage p50/p95/p99 (`signal_to_send`, `send_to_ack`, `send_to_fill`), the tick data lag, and a model-comparable estimate (p50 lag + p50 signal_to_send + p50 send_to_ack / 2) vs `latency_ms` 200 |
+| Fill rate | LIMIT orders, live vs backtest |
+| Spread | the recorded spread distribution. **Its median feeds the final `max_spread` proposal** |
+| Divergences | live and backtest trades matched on side and open time (±5 s); each match explained (entry or exit worse or better than the model, a different exit, a size difference); unmatched trades explained from context (model order expired or rejected, live order unfilled, risk events, or a gate closed / engine down) |
+
+Known limits:
+- The backtest does not simulate the Sharpe gate, so backtest-only trades during a closed gate
+  are expected.
+- Positions open live at the start of the week are not reproduced.
+- The live exit reason is inferred from the order's SL/TP.
+
+Each week's summary is appended below as `### Week of <date>`. There are none yet, because
+there are no recorded ticks or demo trades.
