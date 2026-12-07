@@ -1,0 +1,73 @@
+"""Account, position and working-order contracts (CONTRACTS §2)."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from engine.contracts._base import Contract, Dec, OrderType, Side, TsNs
+from engine.contracts.orders import OrderState
+
+
+class AccountState(Contract):
+    ts_ns: TsNs
+    balance: Dec
+    equity: Dec
+    margin_used: Dec
+    free_margin: Dec
+    margin_level_pct: Dec | None  # None when no positions are open
+    start_capital: Dec
+    day_start_equity: Dec
+    peak_equity: Dec
+
+
+class Position(Contract):
+    """Broker-reported position. ``sl``/``tp`` are None when the broker reports the
+    position unprotected (possible under FIX, ADR-006); risk treats that as an alarm."""
+
+    position_id: int
+    side: Side
+    lots: Dec
+    entry_price: Dec
+    sl: Dec | None
+    tp: Dec | None
+    unrealized_pnl: Dec
+    opened_ts_ns: TsNs
+    strategy_id: str | None  # None if unknown (e.g. found by reconciliation)
+
+
+class WorkingOrder(Contract):
+    """A pending order as the broker reports it (reconciliation / status)."""
+
+    broker_order_id: int
+    client_order_id: UUID | None  # None if the order did not originate from us
+    position_id: int | None  # set for protective orders linked to a position
+    side: Side
+    order_type: OrderType
+    lots: Dec
+    price: Dec | None
+    sl: Dec | None
+    tp: Dec | None
+    state: OrderState
+    ts_ns: TsNs
+
+
+class ClosedTrade(Contract):
+    position_id: int
+    strategy_id: str | None
+    side: Side
+    lots: Dec
+    entry: Dec
+    exit: Dec
+    pnl_gross: Dec
+    costs: Dec  # commission + swap; spread is already inside entry/exit
+    pnl_net: Dec
+    opened_ts_ns: TsNs
+    closed_ts_ns: TsNs
+
+
+class PositionsSnapshot(Contract):
+    """Payload of the ``positions`` bus topic."""
+
+    ts_ns: TsNs
+    positions: list[Position]
+    working_orders: list[WorkingOrder]

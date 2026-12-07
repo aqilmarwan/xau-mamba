@@ -21,7 +21,7 @@ Edit **only** files you own. If you need a change in someone else's files, `Send
 
 | Agent | Owns |
 |---|---|
-| **lead** (main session) | `docs/CONTRACTS.md`, `docs/DECISIONS.md`, `docs/ARCHITECTURE.md`, `engine/contracts/`, `engine/bus.py`, `engine/main.py`, `config/` (except `risk.yaml`), `pyproject.toml`, `Makefile`, root files, all git commits |
+| **lead** (main session) | `docs/CONTRACTS.md`, `docs/DECISIONS.md`, `docs/ARCHITECTURE.md`, `engine/contracts/`, `engine/bus.py`, `engine/config.py`, `engine/main.py`, `tests/unit/{contracts,core}/`, `tests/conftest.py`, `config/` (except `risk.yaml`), `pyproject.toml`, `Makefile`, root files, all git commits |
 | **broker-connectivity** | `engine/transport/`, `engine/auth/`, `engine/market_data/`, `engine/orders/`, `engine/portfolio/`, `engine/ops/`, `scripts/`, `tests/unit/{transport,auth,market_data,orders,portfolio,ops}/`, `docs/findings/connectivity.md` |
 | **risk-engine** | `engine/risk/`, `engine/gate/`, `tests/unit/{risk,gate}/`, `docs/findings/risk.md` |
 | **quant-research** | `engine/strategies/`, `backtest/`, `research/`, `tests/unit/{strategies,backtest}/`, `docs/findings/quant.md` |

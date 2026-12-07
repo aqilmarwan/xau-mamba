@@ -1,0 +1,87 @@
+"""Market data contracts (CONTRACTS §1)."""
+
+from __future__ import annotations
+
+from typing import Self
+
+from pydantic import Field, model_validator
+
+from engine.contracts._base import Contract, Dec, TsNs
+
+
+class Tick(Contract):
+    ts_ns: TsNs  # broker/server timestamp
+    recv_ts_ns: TsNs  # local receive timestamp
+    bid: Dec
+    ask: Dec
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.bid <= 0 or self.ask <= 0:
+            raise ValueError("bid and ask must be positive")
+        if self.ask < self.bid:
+            raise ValueError("ask must be >= bid")
+        return self
+
+    @property
+    def spread(self) -> Dec:
+        return self.ask - self.bid
+
+    @property
+    def mid(self) -> Dec:
+        return (self.ask + self.bid) / 2
+
+
+class Bar(Contract):
+    tf: str  # e.g. "5s", "15s", "1m"
+    open_ts_ns: TsNs
+    o: Dec
+    h: Dec
+    l: Dec  # noqa: E741  (name fixed by CONTRACTS)
+    c: Dec
+    n_ticks: int = Field(ge=0)
+    spread_avg: Dec
+    closed: bool
+
+
+class LeverageTier(Contract):
+    notional_upto: Dec  # USD notional up to which this leverage applies
+    leverage: int = Field(gt=0)
+
+
+class SessionInterval(Contract):
+    """Weekly open interval, seconds from Sunday 00:00 UTC."""
+
+    start_s: int = Field(ge=0, le=7 * 86400)
+    end_s: int = Field(ge=0, le=7 * 86400)
+
+
+class SymbolSpec(Contract):
+    """Read from the broker at runtime. Never hardcoded (BRIEF §12)."""
+
+    symbol_id: int
+    name: str
+    digits: int = Field(ge=0)
+    pip_position: int = Field(ge=0)
+    contract_size: Dec  # units (oz) per 1.00 lot
+    min_lots: Dec
+    step_lots: Dec
+    max_lots: Dec
+    commission_per_lot_side: Dec  # USD per 1.00 lot per side
+    leverage_tiers: list[LeverageTier]
+    schedule: list[SessionInterval]
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if not (0 < self.min_lots <= self.max_lots):
+            raise ValueError("require 0 < min_lots <= max_lots")
+        if self.step_lots <= 0 or self.contract_size <= 0:
+            raise ValueError("step_lots and contract_size must be positive")
+        return self
+
+
+class MarketState(Contract):
+    last_tick: Tick | None
+    spread: Dec
+    stale: bool
+    connected: bool

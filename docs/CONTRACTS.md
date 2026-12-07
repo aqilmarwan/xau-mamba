@@ -1,113 +1,165 @@
 # CONTRACTS: shared interfaces (owner: lead)
 
-> **Status: DRAFT.** The lead finalises this file in Wave 0, mirrors it in `engine/contracts/` (pydantic v2 models and `typing.Protocol`s), then sets the status to **FROZEN** and records the date in DECISIONS.md.
-> After the freeze, changes follow the process in `CLAUDE.md`. Everything here is a starting point for the lead to refine.
+> **Status: DRAFT (implemented in `engine/contracts/`, 2026-12-07).** Freezes when the lead has applied `docs/findings/connectivity.md` (T0.2); the freeze date is recorded as an ADR.
+> After the freeze, changes follow the process in `CLAUDE.md`.
+> **The code in `engine/contracts/` is canonical.** This file mirrors it; if they ever disagree, tell the lead.
+> Import everything from `engine.contracts`. Never redefine these types locally.
 
 ## 0. Units and conventions
-- Money, prices, lots: `Decimal`. Timestamps: `int` UTC epoch **nanoseconds** (`ts_ns`).
-- `Side = Literal["BUY", "SELL"]`. `OrderType = Literal["LIMIT", "MARKET", "STOP"]`.
-- Conversion to and from Open API scaled integers happens only in `engine/transport/`.
-- IDs: `client_order_id: UUID` (ours), `broker_order_id: int`, `position_id: int` (theirs).
+- Money, prices, lots: `Decimal` (`Dec`). **Python floats are rejected** at validation; pass `str`, `int` or `Decimal`. In JSON, Decimals travel as **strings** (e.g. `"2650.12"`).
+- Timestamps: `int` UTC epoch **nanoseconds** (`ts_ns`, `>= 0`).
+- Enums are `StrEnum`s; JSON carries their value:
+  - `Side`: `BUY | SELL` (helpers `.sign`, `.opposite`)
+  - `OrderType`: `LIMIT | MARKET | STOP`
+  - `ExecutionRoute`: `fix | openapi` (ADR-006)
+- Every model is **frozen** (immutable; use `model_copy(update=...)`) and **forbids unknown fields**.
+- Conversion to and from broker wire formats (Open API scaled integers, FIX tag values) happens only in `engine/transport/`.
+- IDs: `client_order_id: UUID` (ours, sent as FIX `ClOrdID` tag 11), `broker_order_id: int`, `position_id: int` (theirs).
 
-## 1. Market data
+## 1. Market data (`engine/contracts/market.py`)
 ```python
-class Tick(BaseModel):        ts_ns: int; recv_ts_ns: int; bid: Decimal; ask: Decimal
-class Bar(BaseModel):         tf: str; open_ts_ns: int; o: Decimal; h: Decimal; l: Decimal; c: Decimal
-                              n_ticks: int; spread_avg: Decimal; closed: bool
-class SymbolSpec(BaseModel):  symbol_id: int; name: str; digits: int; pip_position: int
-                              contract_size: Decimal            # oz per 1.00 lot
-                              min_lots: Decimal; step_lots: Decimal; max_lots: Decimal
-                              commission_per_lot_side: Decimal  # USD
-                              leverage_tiers: list[tuple[Decimal, int]]   # (notional_upto, leverage)
-                              schedule: list[tuple[int, int]]   # weekly open intervals, seconds from Sun 00:00 UTC
-class MarketState(BaseModel): last_tick: Tick | None; spread: Decimal; stale: bool; connected: bool
+class Tick:        ts_ns: TsNs; recv_ts_ns: TsNs; bid: Dec; ask: Dec   # bid, ask > 0; ask >= bid
+                   # properties: spread, mid
+class Bar:         tf: str; open_ts_ns: TsNs; o: Dec; h: Dec; l: Dec; c: Dec
+                   n_ticks: int; spread_avg: Dec; closed: bool
+class LeverageTier:    notional_upto: Dec; leverage: int
+class SessionInterval: start_s: int; end_s: int      # weekly open interval, seconds from Sun 00:00 UTC
+class SymbolSpec:  symbol_id: int; name: str; digits: int; pip_position: int
+                   contract_size: Dec                  # oz per 1.00 lot
+                   min_lots: Dec; step_lots: Dec; max_lots: Dec
+                   commission_per_lot_side: Dec        # USD per 1.00 lot per side
+                   leverage_tiers: list[LeverageTier]
+                   schedule: list[SessionInterval]
+class MarketState: last_tick: Tick | None; spread: Dec; stale: bool; connected: bool
 ```
 
-## 2. Account and positions
+## 2. Account, positions, working orders (`engine/contracts/account.py`)
 ```python
-class AccountState(BaseModel):
-    ts_ns: int; balance: Decimal; equity: Decimal; margin_used: Decimal; free_margin: Decimal
-    margin_level_pct: Decimal | None          # None when no positions
-    start_capital: Decimal; day_start_equity: Decimal; peak_equity: Decimal
-class Position(BaseModel):
-    position_id: int; side: Side; lots: Decimal; entry_price: Decimal
-    sl: Decimal; tp: Decimal; unrealized_pnl: Decimal; opened_ts_ns: int; strategy_id: str
+class AccountState:
+    ts_ns; balance; equity; margin_used; free_margin: Dec
+    margin_level_pct: Dec | None          # None when no positions
+    start_capital; day_start_equity; peak_equity: Dec
+class Position:
+    position_id: int; side: Side; lots: Dec; entry_price: Dec
+    sl: Dec | None; tp: Dec | None        # None = broker reports it UNPROTECTED (possible under FIX)
+    unrealized_pnl: Dec; opened_ts_ns: TsNs
+    strategy_id: str | None               # None if unknown (found by reconciliation)
+class WorkingOrder:                       # a pending order as the broker reports it
+    broker_order_id: int; client_order_id: UUID | None; position_id: int | None
+    side: Side; order_type: OrderType; lots: Dec; price: Dec | None
+    sl: Dec | None; tp: Dec | None; state: OrderState; ts_ns: TsNs
+class ClosedTrade:
+    position_id: int; strategy_id: str | None; side: Side; lots: Dec; entry: Dec; exit: Dec
+    pnl_gross: Dec; costs: Dec            # commission + swap; spread is inside entry/exit
+    pnl_net: Dec; opened_ts_ns: TsNs; closed_ts_ns: TsNs
+class PositionsSnapshot:                  # payload of the `positions` topic
+    ts_ns: TsNs; positions: list[Position]; working_orders: list[WorkingOrder]
 ```
 
-## 3. Signals, risk, orders
+## 3. Signals, risk decisions, orders (`engine/contracts/orders.py`)
 ```python
-class Signal(BaseModel):
-    strategy_id: str; ts_ns: int; side: Side; order_type: OrderType
-    limit_price: Decimal | None; sl: Decimal; tp: Decimal; ttl_ms: int
-    confidence: float; reason: str
-class RiskDecision(BaseModel):
-    approved: bool; lots: Decimal; tranche_index: int | None
-    sl: Decimal; tp: Decimal; reasons: list[str]
-    checks: dict[str, bool]                     # every check's name → passed
-class OrderIntent(BaseModel):
+class Signal:
+    strategy_id: str; ts_ns: TsNs; side: Side; order_type: OrderType
+    limit_price: Dec | None               # required (>0) for LIMIT/STOP, must be None for MARKET
+    sl: Dec; tp: Dec                      # absolute prices, ALWAYS required
+    ttl_ms: int (>0); confidence: float [0,1]; reason: str
+class RiskDecision:
+    approved: bool; lots: Dec; tranche_index: int | None
+    sl: Dec; tp: Dec; reasons: list[str]
+    checks: dict[str, bool]               # every check's name -> passed
+    # invariant: approved => lots > 0 and every check passed
+class OrderIntent:
     client_order_id: UUID; signal: Signal; side: Side; order_type: OrderType
-    lots: Decimal; limit_price: Decimal | None; sl: Decimal; tp: Decimal; ttl_ms: int; label: str
+    lots: Dec (>0); limit_price: Dec | None; sl: Dec; tp: Dec; ttl_ms: int (>0); label: str
 class OrderState(StrEnum):
     PENDING_RISK, SENT, ACCEPTED, PARTIALLY_FILLED, FILLED, CLOSED, REJECTED, CANCELLED, EXPIRED
-class ExecutionReport(BaseModel):
+    # .terminal is True for CLOSED, REJECTED, CANCELLED, EXPIRED
+class ExecutionReport:
     client_order_id: UUID; broker_order_id: int | None; position_id: int | None
-    state: OrderState; filled_lots: Decimal; fill_price: Decimal | None
-    ts_ns: int; send_ts_ns: int | None; ack_latency_ms: float | None; error: str | None
+    state: OrderState; filled_lots: Dec; fill_price: Dec | None
+    ts_ns: TsNs; send_ts_ns: TsNs | None; ack_latency_ms: float | None; error: str | None
+    route: ExecutionRoute = "fix"         # additive (ADR-006)
+    exec_id: str | None = None            # additive: FIX ExecID (tag 17), for de-duplication
 ```
 
-## 4. Risk events and actions
+## 4. Risk events and actions (`engine/contracts/risk.py`)
 ```python
 class RiskEventKind(StrEnum):
     DAILY_LIMIT, COOLDOWN, TRAILING_DD_KILL, HARD_LOSS_KILL, MARGIN_WARN, MARGIN_CLOSE,
     SPREAD_BLOCK, SESSION_BLOCK, NEWS_BLOCK, STALE_DATA, DISCONNECTED, RECONCILE_MISMATCH,
-    KILL_SWITCH, ORDER_REJECTED
-class RiskEvent(BaseModel):  kind: RiskEventKind; severity: Literal["info","warn","critical"]; ts_ns: int; message: str
-class RiskAction(BaseModel): kind: Literal["CLOSE_POSITION","CLOSE_ALL","CANCEL_ALL","BLOCK_ENTRIES"]; position_id: int | None; reason: str
+    KILL_SWITCH, ORDER_REJECTED,
+    UNPROTECTED_POSITION                  # additive (ADR-006): a position without SL and/or TP
+class Severity(StrEnum): info, warn, critical
+class RiskEvent:  kind: RiskEventKind; severity: Severity; ts_ns: TsNs; message: str
+class RiskActionKind(StrEnum): CLOSE_POSITION, CLOSE_ALL, CANCEL_ALL, BLOCK_ENTRIES,
+                               KILL      # run the kill switch
+class RiskAction: kind: RiskActionKind; position_id: int | None; reason: str
+                  # invariant: position_id is set for CLOSE_POSITION and only for it
 ```
 
-## 5. Interfaces (Protocols)
+## 5. Interfaces (`engine/contracts/protocols.py`, all `runtime_checkable`)
 ```python
-class BrokerGateway(Protocol):
-    async def connect(self) -> None: ...
-    async def symbol_spec(self, name: str) -> SymbolSpec: ...
-    async def subscribe_ticks(self, symbol_id: int) -> AsyncIterator[Tick]: ...
-    async def account_state(self) -> AccountState: ...
-    async def expected_margin(self, symbol_id: int, lots: Decimal) -> Decimal: ...
-    async def place(self, intent: OrderIntent) -> None: ...           # results arrive as ExecutionReport events
-    async def cancel(self, broker_order_id: int) -> None: ...
-    async def close_position(self, position_id: int, lots: Decimal | None = None) -> None: ...
-    async def amend_sltp(self, position_id: int, sl: Decimal, tp: Decimal) -> None: ...
-    async def reconcile(self) -> tuple[list[Position], list[OrderIntent]]: ...
-    def events(self) -> AsyncIterator[ExecutionReport | AccountState]: ...
+class BrokerGateway(Protocol):            # ONE implementation, hybrid inside (ADR-006):
+                                          # Open API read-only + FIX for every order action
+    async def connect(self) -> None
+    async def close(self) -> None
+    async def symbol_spec(self, name: str) -> SymbolSpec
+    def subscribe_ticks(self, symbol_id: int) -> AsyncIterator[Tick]
+    async def account_state(self) -> AccountState
+    async def expected_margin(self, symbol_id: int, lots: Decimal) -> Decimal
+    async def place(self, intent: OrderIntent) -> None           # results arrive via events()
+    async def cancel(self, broker_order_id: int) -> None
+    async def close_position(self, position_id: int, lots: Decimal | None = None) -> None
+    async def amend_sltp(self, position_id: int, sl: Decimal, tp: Decimal) -> None
+    async def reconcile(self) -> tuple[list[Position], list[WorkingOrder]]
+    def events(self) -> AsyncIterator[ExecutionReport | AccountState]
 
-class Strategy(Protocol):
+class Strategy(Protocol):                 # pure: no I/O
     strategy_id: str
-    def warmup(self, bars: Sequence[Bar]) -> None: ...
-    def on_tick(self, tick: Tick) -> Signal | None: ...
-    def on_bar(self, bar: Bar) -> Signal | None: ...
+    def warmup(self, bars: Sequence[Bar]) -> None
+    def on_tick(self, tick: Tick) -> Signal | None
+    def on_bar(self, bar: Bar) -> Signal | None
 
-class RiskEngine(Protocol):
-    def evaluate(self, signal: Signal, account: AccountState, positions: Sequence[Position],
-                 spec: SymbolSpec, market: MarketState, expected_margin_per_min_lot: Decimal,
-                 now_ns: int) -> RiskDecision: ...
-    def check_limits(self, account: AccountState, closed_trades_today: Sequence[ClosedTrade],
-                     positions: Sequence[Position], market: MarketState, now_ns: int
-                     ) -> tuple[list[RiskEvent], list[RiskAction]]: ...
+class RiskEngine(Protocol):               # pure: no I/O, no clock reads
+    def evaluate(self, signal, account, positions, spec, market,
+                 expected_margin_per_min_lot: Decimal, now_ns: int) -> RiskDecision
+    def check_limits(self, account, closed_trades_today: Sequence[ClosedTrade],
+                     positions, market, now_ns: int) -> tuple[list[RiskEvent], list[RiskAction]]
 
 class SharpeGate(Protocol):
-    def update(self, trade: ClosedTrade) -> None: ...
-    def is_enabled(self, strategy_id: str) -> bool: ...
-    def ranking(self) -> list[tuple[str, float]]: ...
+    def update(self, trade: ClosedTrade) -> None
+    def is_enabled(self, strategy_id: str) -> bool
+    def ranking(self) -> list[tuple[str, float]]
 ```
-`ClosedTrade`: position_id, strategy_id, side, lots, entry, exit, pnl_gross, costs, pnl_net, opened_ts_ns, closed_ts_ns.
 
-## 6. Event bus (`engine/bus.py`, asyncio pub/sub)
-Topics: `tick`, `bar`, `signal`, `risk.decision`, `order.intent`, `order.report`, `account`, `positions`, `risk.event`, `risk.action`, `latency`, `connection`, `gate`.
-The payload is the model named above. `latency` = `{stage: str, ms: float, ts_ns: int}`. `connection` = `{state: "connected"|"reconnecting"|"down", ts_ns}`.
+## 6. Event bus (`engine/bus.py`, topics in `engine/contracts/topics.py`)
+| Topic | Payload |
+|---|---|
+| `tick` | `Tick` |
+| `bar` | `Bar` |
+| `signal` | `Signal` |
+| `risk.decision` | `RiskDecision` |
+| `order.intent` | `OrderIntent` |
+| `order.report` | `ExecutionReport` |
+| `account` | `AccountState` |
+| `positions` | `PositionsSnapshot` |
+| `risk.event` | `RiskEvent` |
+| `risk.action` | `RiskAction` |
+| `latency` | `LatencySample {stage: str, ms: float, ts_ns}` |
+| `connection` | `ConnectionStatus {state: connected\|reconnecting\|down, ts_ns, link: openapi\|fix_trade\|fix_quote}` |
+| `gate` | `GateStatus {strategy_id, enabled, rolling_sharpe: float\|None, n_trades, threshold, min_trades, rank: int\|None, ts_ns}` |
+| `kill` | `KillState {killed: bool, reason: str\|None, ts_ns}` (additive) |
+
+Semantics:
+- `bus.publish(topic, payload)` is synchronous and never blocks. A payload of the wrong type raises `TypeError`.
+- `sub = bus.subscribe(*topics, maxsize=1024)`; consume with `async for topic, payload in sub`, or `await sub.get()`; end with `sub.close()` or `with bus.subscribe(...) as sub:`.
+- **Lossy topics** (`tick`, `bar`, `latency`): a subscription to only these topics is bounded by `maxsize` and drops the oldest item when full (`sub.dropped` counts drops).
+- **Every other topic is lossless** (unbounded queue). A subscription mixing lossy and lossless topics is lossless.
+- `bus.close()` ends every subscription; publishing afterwards raises `BusClosed`.
 
 ## 7. API (owner of implementation: dashboard)
 REST:
-- `GET /state` → account, positions, open orders, market, gate, kill flag
+- `GET /state`: account, positions, open orders, market, gate, kill flag
 - `GET /trades?from&to`
 - `GET /equity?from&to`
 - `GET /risk-events?limit`
@@ -117,16 +169,19 @@ REST:
 - `POST /kill` (body `{confirm: "KILL"}`)
 - **No reset endpoint.**
 
-WebSocket `/ws`: `{"type": <bus topic>, "ts_ns": int, "data": <model JSON>}`. Ticks throttled to ~4 Hz.
+WebSocket `/ws`: `{"type": <bus topic>, "ts_ns": int, "data": <model JSON>}`. Ticks throttled to `api.ws_tick_hz` (~4 Hz). Decimals arrive as strings.
 
 ## 8. Storage (owner of implementation: dashboard)
-SQLite tables: `orders`, `executions`, `positions`, `closed_trades`, `equity_snapshots`, `risk_events`, `latency_samples`, `kill_state`, `schema_version`.
+SQLite (WAL) tables: `orders`, `executions`, `positions`, `closed_trades`, `equity_snapshots`, `risk_events`, `latency_samples`, `kill_state`, `schema_version`. Decimals are stored as TEXT.
 Parquet: `data/ticks/XAUUSD/date=YYYY-MM-DD/*.parquet` (`ts_ns, recv_ts_ns, bid, ask`).
 
 ## 9. Backtest output (owner: quant-research)
 `research/runs/<run_id>/`: `meta.json` (config, data range, seed, git sha), `metrics.json`, `equity.parquet`, `trades.parquet`.
 
-## 10. Config
-- `config/default.yaml`: env, symbol, timeframes, api, storage paths, strategy params.
-- `config/risk.yaml`: **locked**, see that file.
-- `config/news_calendar.yaml`: events with UTC time and impact.
+## 10. Config (`engine/config.py`, owner: lead)
+- `load_config(config_dir=None, *, i_approve_live=False) -> AppConfig` with `.engine` (`config/default.yaml`), `.risk` (`config/risk.yaml`, locked, read-only) and `.news` (`config/news_calendar.yaml`). All config models are frozen.
+- `load_risk()` loads `risk.yaml` alone. Risk values are exact Decimals.
+- Engine settings can be overridden by env vars with the `XAU_` prefix and `__` nesting (e.g. `XAU_EXECUTION__ROUTE=openapi`). Risk settings cannot.
+- `env: live` raises `LiveNotApproved` unless `i_approve_live=True` (CLI `--i-approve-live` plus a human).
+- `execution.route: fix | openapi` (default `fix`, ADR-006).
+- Secrets are **not** part of config: transports load `CTRADER_*` / `FIX_*` from `.env.demo` at runtime and never log them.

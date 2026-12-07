@@ -1,7 +1,7 @@
-# Starter Makefile. The lead owns and extends it in Wave 0.
+# Owner: lead.
 # `make verify` is the quality gate the TaskCompleted hook runs.
 
-PY_DIRS := engine backtest tests
+PY_DIRS := engine backtest tests scripts
 
 .PHONY: verify lint typecheck test dash-check fmt demo-test
 

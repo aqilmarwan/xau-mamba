@@ -1,0 +1,58 @@
+# Engine defaults (owner: lead). Secrets never go here: they are loaded at runtime from
+# .env.demo (CTRADER_* and FIX_* keys). Risk limits live in the locked config/risk.yaml.
+
+env: demo                      # demo | live. live also needs --i-approve-live AND a human (CLAUDE.md)
+symbol: XAUUSD
+timeframes: [5s, 15s, 1m]
+
+execution:
+  route: fix                   # fix | openapi (ADR-006). openapi only once the Open API app is approved
+
+openapi:
+  host_demo: demo.ctraderapi.com
+  host_live: live.ctraderapi.com
+  port: 5035
+  heartbeat_s: 10
+  request_timeout_s: 5
+  rate_limit_per_s: 50
+  historical_rate_limit_per_s: 5
+
+fix:
+  # Host, ports and comp ids come from .env.demo (FIX_* keys).
+  heartbeat_s: 30
+  request_timeout_s: 5
+  rate_limit_per_s: 50
+  seqnum_store: state/fix_seqnums.json
+  use_quote_session: false     # switch on only if measured better than Open API spots (T0.1c)
+
+reconnect:
+  initial_backoff_s: 0.5
+  max_backoff_s: 30
+  jitter: 0.2                  # fraction of the backoff
+
+market_data:
+  record_ticks: true
+  gap_alert_s: 5
+
+api:
+  host: 127.0.0.1
+  port: 8787
+  bind_lan: false              # true binds 0.0.0.0 for phone access on the LAN
+  ws_tick_hz: 4
+
+storage:
+  sqlite_path: state/xau.sqlite
+  ticks_dir: data/ticks
+  bars_dir: data/bars
+  runs_dir: research/runs
+
+backtest:
+  latency_ms: 200
+  slippage_points: 0.05        # USD per oz, conservative default until measured
+
+strategies:
+  momentum_v1:
+    enabled: true
+    params: {}                 # filled in by quant-research in T2.5
+
+display_tz: Asia/Kuala_Lumpur
