@@ -2,12 +2,14 @@
 
 Loss at SL for a new order (conservative reading of BRIEF §5.1, see findings/risk.md):
 
-    loss_per_lot = (|entry - SL| + spread + slippage_buffer) x contract_size
-                   + 2 x commission_per_lot_side
-    loss_at_sl   = loss_per_lot x lots
+    loss_at_sl(lots) = (|entry - SL| + spread + slippage_buffer) x contract_size x lots
+                       + 2 x commission_per_side(lots)
+    commission_per_side(lots) = max(commission_per_lot_side x lots, min_commission_per_side)
 
 ``spread`` is added on top of the entry-to-SL distance even though a fill at the ask (buy)
-already pays it, as the brief lists it explicitly. Commission is the round trip.
+already pays it, as the brief lists it explicitly. Commission is the round trip. With a
+broker minimum commission (ADR-014) the loss is not linear in lots, so every volume search
+evaluates ``loss_at_sl`` at the candidate volume (it stays monotone non-decreasing).
 
 Stop-out distance: with the new order filled, price moving to the new SL must leave the
 margin level at or above ``margin_guard.close_worst_below_pct`` (70%), i.e. our own
@@ -19,6 +21,7 @@ own SL, plus the slippage buffer and their closing commission); their gains are 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 
 from engine.contracts import (
@@ -45,6 +48,7 @@ from engine.risk._common import (
 
 __all__ = [
     "THROTTLE_WINDOW_NS",
+    "SlLoss",
     "check_max_positions",
     "check_no_working_entries",
     "check_positions_protected",
@@ -52,8 +56,9 @@ __all__ = [
     "check_sl_tp",
     "check_throttle",
     "check_volume",
+    "commission_per_side",
     "entry_price",
-    "loss_per_lot",
+    "loss_at_sl",
     "margin_level_at_sl",
     "max_steps_for_loss",
     "max_steps_for_stop_out",
@@ -101,27 +106,52 @@ def check_sl_tp(signal: Signal, entry: Decimal | None) -> CheckResult:
 # --------------------------------------------------------------------------- loss at SL
 
 
-def loss_per_lot(
+def commission_per_side(spec: SymbolSpec, lots: Decimal) -> Decimal:
+    """Commission for one side of a deal of ``lots``: the per-lot rate, but never less than
+    the broker minimum per side (ADR-014). Zero for zero volume; a negative rate counts as 0."""
+    if lots <= 0:
+        return ZERO
+    rate = max(ZERO, spec.commission_per_lot_side) * lots
+    minimum = spec.min_commission_per_side
+    if minimum is not None and minimum > rate:
+        return minimum
+    return rate
+
+
+@dataclass(frozen=True, slots=True)
+class SlLoss:
+    """Loss at SL as a function of volume: price part (linear) plus round-trip commission."""
+
+    price_loss_per_lot: Decimal  # (|entry - SL| + spread + slippage) x contract_size
+    spec: SymbolSpec
+
+    def __call__(self, lots: Decimal) -> Decimal:
+        if lots <= 0:
+            return ZERO
+        return self.price_loss_per_lot * lots + 2 * commission_per_side(self.spec, lots)
+
+
+def loss_at_sl(
     *,
     entry: Decimal,
     sl: Decimal,
     spec: SymbolSpec,
     spread: Decimal,
     slippage_buffer: Decimal,
-) -> Decimal:
-    """Loss at SL for 1.00 lot including spread, round-trip commission and slippage."""
+) -> SlLoss:
+    """Loss-at-SL function for an order (call it with the volume in lots)."""
     distance = abs(entry - sl)
-    commission = max(ZERO, spec.commission_per_lot_side)
-    return (distance + max(ZERO, spread) + slippage_buffer) * spec.contract_size + 2 * commission
+    per_lot = (distance + max(ZERO, spread) + slippage_buffer) * spec.contract_size
+    return SlLoss(price_loss_per_lot=per_lot, spec=spec)
 
 
 def max_steps_for_loss(
-    *, loss_per_lot: Decimal, max_loss: Decimal, step: Decimal, max_steps: int
+    *, loss: Callable[[Decimal], Decimal], max_loss: Decimal, step: Decimal, max_steps: int
 ) -> int:
     """Largest step count whose loss at SL is <= ``max_loss``."""
     if max_loss <= 0:
         return 0
-    return max_steps_where(lambda n: n * step * loss_per_lot <= max_loss, max_steps)
+    return max_steps_where(lambda n: loss(n * step) <= max_loss, max_steps)
 
 
 def open_positions_loss_to(
@@ -136,7 +166,6 @@ def open_positions_loss_to(
     """Further loss of the open positions if price moves from the current mark to
     ``target``, each capped by its own SL. Gains are ignored (conservative)."""
     cs = spec.contract_size
-    commission = max(ZERO, spec.commission_per_lot_side)
     total = ZERO
     for p in positions:
         if p.side is Side.BUY:
@@ -146,7 +175,7 @@ def open_positions_loss_to(
             stop = target if p.sl is None else min(target, p.sl)
             adverse = stop - ask
         adverse = max(ZERO, adverse)
-        total += (adverse + slippage_buffer) * cs * p.lots + commission * p.lots
+        total += (adverse + slippage_buffer) * cs * p.lots + commission_per_side(spec, p.lots)
     return total
 
 
@@ -165,7 +194,7 @@ def max_steps_for_stop_out(
     *,
     equity: Decimal,
     open_loss: Decimal,
-    loss_per_lot: Decimal,
+    loss: Callable[[Decimal], Decimal],
     margin_used: Decimal,
     margin_for_lots: Callable[[Decimal], Decimal],
     step: Decimal,
@@ -176,7 +205,7 @@ def max_steps_for_stop_out(
 
     def ok(n: int) -> bool:
         lots = n * step
-        eq_at_sl = equity - open_loss - lots * loss_per_lot
+        eq_at_sl = equity - open_loss - loss(lots)
         total_margin = margin_used + margin_for_lots(lots)
         if total_margin <= 0:
             return eq_at_sl > 0

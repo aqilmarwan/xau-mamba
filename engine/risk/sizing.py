@@ -25,7 +25,7 @@ leverage tier; taking the max keeps "total margin never exceeds the budget" true
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -256,19 +256,19 @@ def size_fixed_fractional(
     cfg: SizingConfig,
     spec: SymbolSpec,
     price: Decimal,
-    loss_per_lot: Decimal,
+    loss_at_sl: Callable[[Decimal], Decimal],
     expected_margin_per_min_lot: Decimal,
     existing_notional: Decimal = ZERO,
 ) -> SizingResult:
-    """Mode B. ``loss_per_lot`` is the full loss at SL for 1.00 lot (see checks)."""
+    """Mode B. ``loss_at_sl(lots)`` is the full loss at SL for a volume (see checks)."""
     if equity <= 0:
         return _fail(f"skip: equity {fmt_money(equity)} <= 0", None)
     if expected_margin_per_min_lot <= 0:
         return _fail(
             f"skip: invalid expected margin per min lot {expected_margin_per_min_lot}", None
         )
-    if loss_per_lot <= 0:
-        return _fail(f"skip: invalid loss per lot {loss_per_lot}", None)
+    if loss_at_sl(spec.min_lots) <= 0:
+        return _fail(f"skip: invalid loss at SL {loss_at_sl(spec.min_lots)} for min lot", None)
     ff = cfg.fixed_fractional
     risk_amount = equity * ff.risk_per_trade_pct
     max_notional = equity * ff.max_effective_leverage
@@ -278,7 +278,7 @@ def size_fixed_fractional(
     step = spec.step_lots
     cs = spec.contract_size
 
-    n_risk = max_steps_where(lambda n: n * step * loss_per_lot <= risk_amount, max_n)
+    n_risk = max_steps_where(lambda n: loss_at_sl(n * step) <= risk_amount, max_n)
     n_lev = max_steps_where(lambda n: n * step * cs * price <= max_notional, max_n)
 
     def fits(n: int) -> bool:
@@ -294,7 +294,7 @@ def size_fixed_fractional(
     n_margin = max_steps_where(fits, max_n) if cap > 0 else 0
     n = min(n_risk, n_lev, n_margin)
     if n < min_n:
-        min_loss = spec.min_lots * loss_per_lot
+        min_loss = loss_at_sl(spec.min_lots)
         if n_risk < min_n:
             why = (
                 f"min lot risk {fmt_pct(min_loss / equity)}% > risk_per_trade "

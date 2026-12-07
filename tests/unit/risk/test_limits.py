@@ -240,3 +240,63 @@ def test_stale_peak_below_equity_uses_equity_as_peak() -> None:
     b = limits.trailing_drawdown(account("150", peak_equity=D("100")), D("0.4"))
     assert not b.breached
     assert b.loss_fraction == 0
+
+
+def test_loss_streak_carries_over_the_trading_day_boundary() -> None:
+    # L, L before Wed's 22:00 break, L after the 23:00 reopen: the new day's
+    # closed_trades_today holds only the third loss, but the streak is 3 (BRIEF §5.2).
+    e = engine()
+    day1 = [trade("-2", ts(2026, 12, 9, 21, 30), 1), trade("-2", ts(2026, 12, 9, 21, 40), 2)]
+    t1 = ts(2026, 12, 9, 21, 45)
+    ev, _ = e.check_limits(account(ts_ns=t1), day1, [], market(last_tick=tick(at=t1)), t1)
+    assert RiskEventKind.COOLDOWN not in [x.kind for x in ev]
+    loss3 = trade("-2", ts(2026, 12, 9, 23, 20), 3)
+    t2 = ts(2026, 12, 9, 23, 21)
+    ev, acts = e.check_limits(account(ts_ns=t2), [loss3], [], market(last_tick=tick(at=t2)), t2)
+    assert [x.kind for x in ev] == [RiskEventKind.COOLDOWN]
+    assert ev[0].message.startswith("3 consecutive losses")
+    assert e.cooldown_until_ns == ts(2026, 12, 9, 23, 50)
+    assert kinds(acts) == [RiskActionKind.BLOCK_ENTRIES]
+
+
+def test_win_on_the_new_day_resets_the_carried_streak() -> None:
+    e = engine()
+    day1 = [trade("-2", ts(2026, 12, 9, 21, 30), 1), trade("-2", ts(2026, 12, 9, 21, 40), 2)]
+    t1 = ts(2026, 12, 9, 21, 45)
+    e.check_limits(account(ts_ns=t1), day1, [], market(last_tick=tick(at=t1)), t1)
+    day2 = [trade("3", ts(2026, 12, 9, 23, 15), 3), trade("-1", ts(2026, 12, 9, 23, 20), 4)]
+    t2 = ts(2026, 12, 9, 23, 21)
+    ev, _ = e.check_limits(account(ts_ns=t2), day2, [], market(last_tick=tick(at=t2)), t2)
+    assert RiskEventKind.COOLDOWN not in [x.kind for x in ev]
+    assert e.cooldown_until_ns is None
+
+
+def test_streak_history_is_bounded_deduplicated_and_order_safe() -> None:
+    a = trade("-1", NOW - 5 * MIN, 1)
+    win = trade("2", NOW - 4 * MIN, 2)
+    b = trade("-1", NOW - 3 * MIN, 3)
+    c = trade("-1", NOW - 2 * MIN, 4)
+    h = limits.merge_streak_history((), [a, win, b])
+    assert h == (win, b)  # nothing before the latest win is kept
+    h = limits.merge_streak_history(h, [b, c])  # b repeated: de-duplicated
+    assert h == (win, b, c)
+    assert limits.loss_streak(h) == 2
+    late_old_loss = trade("-1", NOW - 10 * MIN, 9)  # arrives late, closed before the win
+    assert limits.merge_streak_history(h, [late_old_loss]) == (win, b, c)
+    assert limits.merge_streak_history((), []) == ()
+
+
+def test_restart_seeded_with_recent_trades_keeps_the_streak() -> None:
+    # Process restarts after L, L on day D; storage seeds them; one more loss on D+1.
+    seed = [trade("-2", ts(2026, 12, 9, 21, 30), 1), trade("-2", ts(2026, 12, 9, 21, 40), 2)]
+    e = engine(recent_closed_trades=seed)
+    loss3 = trade("-2", ts(2026, 12, 9, 23, 20), 3)
+    t = ts(2026, 12, 9, 23, 21)
+    ev, _ = e.check_limits(account(ts_ns=t), [loss3], [], market(last_tick=tick(at=t)), t)
+    assert [x.kind for x in ev] == [RiskEventKind.COOLDOWN]
+    # without the seed, the restart forgets the streak
+    fresh_engine = engine()
+    ev, _ = fresh_engine.check_limits(
+        account(ts_ns=t), [loss3], [], market(last_tick=tick(at=t)), t
+    )
+    assert ev == []

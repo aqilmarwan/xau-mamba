@@ -15,8 +15,9 @@ from engine.risk.checks import (
     check_sl_tp,
     check_throttle,
     check_volume,
+    commission_per_side,
     entry_price,
-    loss_per_lot,
+    loss_at_sl,
     open_positions_loss_to,
 )
 from tests.unit.risk.factories import (
@@ -82,21 +83,23 @@ def test_engine_never_approves_signal_with_invalid_sl() -> None:
 
 def test_loss_at_sl_includes_spread_commission_and_slippage() -> None:
     # (2.00 distance + 0.20 spread + 0.20 slippage) x 100 oz + 2 x 3.50 commission
-    pll = loss_per_lot(
+    loss = loss_at_sl(
         entry=D("2650"), sl=D("2648"), spec=spec(), spread=D("0.20"), slippage_buffer=D("0.20")
     )
-    assert pll == D("247.00")
+    assert loss(D("1")) == D("247.00")
+    assert loss(D("0.10")) == D("24.70")
+    assert loss(D("0")) == 0
 
 
 def test_loss_at_sl_ignores_negative_commission_and_spread() -> None:
-    pll = loss_per_lot(
+    loss = loss_at_sl(
         entry=D("2650"),
         sl=D("2648"),
         spec=spec(commission_per_lot_side=D("-1")),
         spread=D("-0.1"),
         slippage_buffer=D("0"),
     )
-    assert pll == D("200")
+    assert loss(D("1")) == D("200")
 
 
 def test_max_loss_per_trade_resizes_volume() -> None:
@@ -134,7 +137,9 @@ def test_stop_out_distance_resizes_volume() -> None:
     d = e.evaluate(sig, acct, [pos], spec(), market(), EM_MIN, NOW)
     assert d.approved, d.reasons
     # level at SL = equity_at_sl / (100 + margin) must be >= 70%
-    pll = D("1.40") * 100 + 7
+    loss = loss_at_sl(
+        entry=D("2650"), sl=D("2649"), spec=spec(), spread=D("0.2"), slippage_buffer=D("0.2")
+    )
     open_loss = open_positions_loss_to(
         [pos],
         target=D("2649"),
@@ -143,7 +148,7 @@ def test_stop_out_distance_resizes_volume() -> None:
         ask=D("2650.2"),
         slippage_buffer=D("0.2"),
     )
-    level = (D(125) - open_loss - d.lots * pll) / (D(100) + d.lots / D("0.01") * EM_MIN) * 100
+    level = (D(125) - open_loss - loss(d.lots)) / (D(100) + d.lots / D("0.01") * EM_MIN) * 100
     assert level >= 70
     assert d.lots == D("0.03")
     assert "resize: 0.04 -> 0.03 lots (stop-out distance)" in d.reasons
@@ -324,3 +329,56 @@ def test_engine_throttles_the_eleventh_approval_within_a_minute() -> None:
 
 def test_orders_in_window_counts_future_timestamps() -> None:
     assert checks.orders_in_window([NOW + S], NOW, MIN) == 1
+
+
+# ------------------------------------------------------------------ minimum commission (ADR-014)
+
+
+def test_commission_per_side_uses_broker_minimum_when_larger() -> None:
+    s = spec(commission_per_lot_side=D("3.50"), min_commission_per_side=D("1.00"))
+    assert commission_per_side(s, D("0.01")) == D("1.00")  # 0.035 < 1.00 minimum
+    assert commission_per_side(s, D("0.28")) == D("1.00")  # 0.98 < 1.00
+    assert commission_per_side(s, D("1")) == D("3.50")  # rate dominates
+    assert commission_per_side(s, D("0")) == 0
+    assert commission_per_side(spec(), D("0.01")) == D("0.035")  # no minimum
+
+
+def test_minimum_commission_makes_min_lot_breach_max_loss() -> None:
+    # 0.01 lot, price loss (23.10 + 0.2 + 0.2) x 1 oz = 23.50.
+    # Without a minimum: + 2 x 0.035 = 23.57 <= 25 (20% of 125) -> approved.
+    # With a 1.00 minimum per side: + 2.00 = 25.50 > 25 -> skipped.
+    sig = signal(sl=D("2626.90"))
+    plain = engine()
+    fresh(plain)
+    d = plain.evaluate(sig, account(), [], spec(), market(), EM_MIN, NOW)
+    assert d.approved, d.reasons
+    assert d.lots == D("0.01")
+    s = spec(min_commission_per_side=D("1.00"))
+    e = engine(symbol=s)
+    fresh(e)
+    d = e.evaluate(sig, account(), [], s, market(), EM_MIN, NOW)
+    assert not d.approved
+    assert d.checks["max_loss_per_trade"] is False
+    assert "skip: min lot loss 20.4% > max 20%" in d.reasons
+
+
+def test_minimum_commission_reduces_resized_volume() -> None:
+    # SL 2.00 away: price loss 240 per lot. Max loss 25.
+    # rate only: 0.10 lots -> 24.00 + 0.70 = 24.70 fits.
+    # minimum 1.00/side: 0.10 lots -> 24.00 + 2.00 = 26.00 > 25; 0.09 -> 21.60 + 2.00 fits.
+    s = spec(min_commission_per_side=D("1.00"))
+    e = engine(symbol=s)
+    fresh(e)
+    d = e.evaluate(signal(), account(), [], s, market(), EM_MIN, NOW)
+    assert d.approved, d.reasons
+    assert d.lots == D("0.09")
+    assert d.reasons[-1].startswith("loss at SL 23.60 (18.9% of equity)")
+
+
+def test_open_positions_closing_cost_uses_minimum_commission() -> None:
+    p = position(1, lots=D("0.01"), sl=D("2649.00"))
+    s = spec(min_commission_per_side=D("1.00"))
+    loss = open_positions_loss_to(
+        [p], target=D("2645"), spec=s, bid=D("2650"), ask=D("2650.2"), slippage_buffer=D("0")
+    )
+    assert loss == D("1.00") * 100 * D("0.01") + D("1.00")

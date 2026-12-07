@@ -26,7 +26,7 @@ from engine.risk._common import (
 )
 from engine.risk.checks import (
     check_volume,
-    loss_per_lot,
+    loss_at_sl,
     margin_level_at_sl,
     max_steps_for_loss,
     max_steps_for_stop_out,
@@ -85,7 +85,7 @@ def plan_entry(
     min_n = steps_ceil(spec.min_lots, step)
     max_n = steps_floor(spec.max_lots, step)
     slip = cfg.per_trade.slippage_buffer_points
-    pll = loss_per_lot(entry=entry, sl=signal.sl, spec=spec, spread=spread, slippage_buffer=slip)
+    loss = loss_at_sl(entry=entry, sl=signal.sl, spec=spec, spread=spread, slippage_buffer=slip)
     existing_notional = sum((p.lots * cs * p.entry_price for p in positions), ZERO)
 
     def margin_for(lots: Decimal) -> Decimal:
@@ -116,7 +116,7 @@ def plan_entry(
             cfg=cfg.sizing,
             spec=spec,
             price=entry,
-            loss_per_lot=pll,
+            loss_at_sl=loss,
             expected_margin_per_min_lot=expected_margin_per_min_lot,
             existing_notional=existing_notional,
         )
@@ -131,8 +131,8 @@ def plan_entry(
         )
     else:
         max_loss = equity * max_loss_pct
-        n_loss = max_steps_for_loss(loss_per_lot=pll, max_loss=max_loss, step=step, max_steps=max_n)
-        min_loss = spec.min_lots * pll
+        n_loss = max_steps_for_loss(loss=loss, max_loss=max_loss, step=step, max_steps=max_n)
+        min_loss = loss(spec.min_lots)
         if n_loss < min_n:
             loss_check = CheckResult(
                 "max_loss_per_trade",
@@ -157,7 +157,7 @@ def plan_entry(
     n_so = max_steps_for_stop_out(
         equity=equity,
         open_loss=open_loss,
-        loss_per_lot=pll,
+        loss=loss,
         margin_used=account.margin_used,
         margin_for_lots=margin_for,
         step=step,
@@ -166,7 +166,7 @@ def plan_entry(
     )
     if n_so < min_n:
         lvl = margin_level_at_sl(
-            equity_at_sl=equity - open_loss - spec.min_lots * pll,
+            equity_at_sl=equity - open_loss - loss(spec.min_lots),
             margin_used=account.margin_used,
             new_margin=margin_for(spec.min_lots),
         )
@@ -204,10 +204,10 @@ def plan_entry(
     checks = (sizing, loss_check, so_check, volume)
     ok = all(c.passed for c in checks)
     final_lots = lots if ok else ZERO
-    loss_at_sl = final_lots * pll
+    final_loss = loss(final_lots)
     lvl_final = (
         margin_level_at_sl(
-            equity_at_sl=equity - open_loss - loss_at_sl,
+            equity_at_sl=equity - open_loss - final_loss,
             margin_used=account.margin_used,
             new_margin=margin_for(final_lots),
         )
@@ -216,7 +216,7 @@ def plan_entry(
     )
     if ok:
         notes.append(
-            f"loss at SL {fmt_money(loss_at_sl)} ({fmt_pct(loss_at_sl / equity)}% of equity), "
+            f"loss at SL {fmt_money(final_loss)} ({fmt_pct(final_loss / equity)}% of equity), "
             f"margin level at SL {'n/a' if lvl_final is None else fmt_level(lvl_final) + '%'}"
         )
     return EntryPlan(
@@ -225,6 +225,6 @@ def plan_entry(
         checks=checks,
         notes=tuple(notes),
         margin_cap=sz.margin_cap,
-        loss_at_sl=loss_at_sl,
+        loss_at_sl=final_loss,
         margin_level_at_sl=lvl_final,
     )

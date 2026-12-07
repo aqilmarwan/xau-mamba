@@ -35,6 +35,7 @@ __all__ = [
     "daily_loss",
     "hard_loss",
     "loss_streak",
+    "merge_streak_history",
     "trailing_drawdown",
 ]
 
@@ -89,6 +90,25 @@ def loss_streak(trades: Sequence[ClosedTrade]) -> int:
         else:
             break
     return n
+
+
+def merge_streak_history(
+    history: Sequence[ClosedTrade], new: Sequence[ClosedTrade]
+) -> tuple[ClosedTrade, ...]:
+    """Merge closed trades into a bounded history that preserves the trailing loss streak
+    across trading days (BRIEF §5.2 has no daily reset).
+
+    Trades are de-duplicated by ``(position_id, closed_ts_ns)`` and kept in close order.
+    Only the latest win and the trades after it are retained: nothing before the latest
+    win can affect the streak, and keeping the win itself makes a late-arriving older
+    trade sort before it and drop out.
+    """
+    merged: dict[tuple[int, int], ClosedTrade] = {
+        (t.position_id, t.closed_ts_ns): t for t in (*history, *new)
+    }
+    ordered = sorted(merged.values(), key=lambda t: (t.closed_ts_ns, t.position_id))
+    last_win = max((i for i, t in enumerate(ordered) if t.pnl_net > 0), default=0)
+    return tuple(ordered[last_win:])
 
 
 def cooldown_until_ns(

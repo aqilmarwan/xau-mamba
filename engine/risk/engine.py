@@ -8,7 +8,9 @@ holds only state derived from its own inputs:
   engine with ``killed=False`` after a human has cleared the flag.
 * daily-loss lock: set when the daily limit is hit, released at the next trading day start
   (``filters.next_trading_day_start_ns``).
-* cooldown end: from the consecutive-loss streak seen by ``check_limits``.
+* cooldown end, from the consecutive-loss streak seen by ``check_limits``. The trades
+  since the latest win are remembered across calls, so a streak carries over the
+  trading-day boundary although the protocol passes only ``closed_trades_today``.
 * timestamps of approved entries, for the orders-per-minute throttle (every approval counts
   as one new order).
 * the latest ``SymbolSpec`` (constructor, ``update_spec`` and every ``evaluate``), so that
@@ -53,7 +55,7 @@ from engine.risk.margin_guard import MarginZone, check_margin_level, margin_guar
 from engine.risk.plan import plan_entry
 from engine.risk.sizing import add_on_allowed
 
-__all__ = ["CHECK_NAMES", "DefaultRiskEngine", "build_risk_engine"]
+__all__ = ["CHECK_NAMES", "DefaultRiskEngine"]
 
 CHECK_NAMES: tuple[str, ...] = (
     "kill_switch",
@@ -94,7 +96,11 @@ class DefaultRiskEngine:
         *,
         killed: bool = False,
         kill_reason: str | None = None,
+        recent_closed_trades: Sequence[ClosedTrade] = (),
     ) -> None:
+        """``recent_closed_trades``: closed trades from before this process started (e.g.
+        from storage), so a loss streak survives a restart. Passing every trade since the
+        latest win is enough; extra older trades are harmless."""
         self._cfg = config
         self._news: tuple[tuple[int, str], ...] = tuple(
             sorted((filters.news_event_ns(e), e.name) for e in news.events)
@@ -109,6 +115,7 @@ class DefaultRiskEngine:
         self._last_limits_ns: int | None = None
         self._order_ts: list[int] = []
         self._active: set[str] = set()
+        self._streak_trades = limits.merge_streak_history((), recent_closed_trades)
         self._limits_max_age_ns = int(config.filters.stale_after_seconds * NS_PER_S)
 
     # ------------------------------------------------------------------ state accessors
@@ -314,15 +321,16 @@ class DefaultRiskEngine:
             block.append(why)
 
         # 3. consecutive-loss cooldown
+        self._streak_trades = limits.merge_streak_history(self._streak_trades, closed_trades_today)
         cu = limits.cooldown_until_ns(
-            closed_trades_today, lim.consecutive_losses, lim.cooldown_minutes
+            self._streak_trades, lim.consecutive_losses, lim.cooldown_minutes
         )
         if cu is not None and (self._cooldown_until_ns is None or cu > self._cooldown_until_ns):
             self._cooldown_until_ns = cu
         if self._cooldown_until_ns is not None and now_ns < self._cooldown_until_ns:
             key = f"cooldown:{self._cooldown_until_ns}"
             active.add(key)
-            streak = limits.loss_streak(closed_trades_today)
+            streak = limits.loss_streak(self._streak_trades)
             self._edge(
                 out,
                 key,
@@ -479,20 +487,3 @@ class _Collector:
             key=lambda a: (_ACTION_ORDER[a.kind], -1 if a.position_id is None else a.position_id),
         )
         return list(self._events), actions
-
-
-def build_risk_engine(
-    risk: RiskConfig,
-    news: NewsCalendar | None = None,
-    spec: SymbolSpec | None = None,
-    *,
-    killed: bool = False,
-    kill_reason: str | None = None,
-) -> DefaultRiskEngine:
-    """Public constructor. ``spec`` may be omitted: every ``evaluate`` supplies one, and until
-    then ``check_limits`` treats the schedule as unknown and blocks entries (fail closed).
-    Live wiring should pass the spec loaded at startup so the weekend/break flatten works
-    from the first call."""
-    return DefaultRiskEngine(
-        risk, news or NewsCalendar(), spec, killed=killed, kill_reason=kill_reason
-    )

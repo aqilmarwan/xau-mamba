@@ -50,23 +50,70 @@ IN PROGRESS: Wave 1 (Wave 0 exit met 2026-12-07)
 - Wave 1 started: all five teammates active; reviewing and committing per task.
 
 ## broker-connectivity
-IDLE (T0.2 written; T0.1a/T0.1c demo runs BLOCKED on credentials and Open API app activation, lead notified)
-- T0.2: `docs/findings/connectivity.md` written. Demo-dependent parts are marked PENDING. §10 covers what FIX alone can and cannot provide (human decision input). §1 gives the SL/TP answer (docs: not attachable on FIX NewOrderSingle; demo confirmation pending).
-- Blockers: the last load failed with `missing key CTRADER_ENV` (after the 15:52 edit) and `missing key FIX_HOST`. The Open API app is inactive (`CH_CLIENT_AUTH_FAILURE`).
-- Verified on demo: Open API framing and `clientMsgId` correlation, ProtoOAVersionReq (v102) before auth, RTT p50/p95/p99 189/195/198 ms (n=300), unauthorised sockets dropped after 30 s.
-- Spike scripts ready to run: `scripts/spike_fix.py` (ADR-009 scope: rtt, quote, sltp-a on a non-filling order, status; `sltp-b`/`ack` removed) and `scripts/spike_openapi.py`. Both refuse unless CTRADER_ENV=demo.
-- Findings updated for ADR-009: §1 decision, §6 Open API exec_id dedupe rule (deal.dealId for fills), §9 Open API for everything and FIX QUOTE optional.
-- Written ahead of Wave 1, for the lead to review when Wave 1 opens (left as is):
-  - `engine/auth/credentials.py`: runtime loader, SecretStr, demo guards, `require_demo_env`
-  - `engine/transport/openapi_pb.py`: `_pb2` import shim, no Twisted
-  - `tests/unit/auth/test_credentials.py`, `tests/unit/transport/test_openapi_pb.py`
-- `make verify` green (111 passed).
+IDLE: T1.1, T1.2, T1.3 and the ADR-014 follow-ups (min_commission_per_side, Position.label) are DONE and committed (90a9b49). Waiting for Wave 2 (T2.1 order manager, T2.2 portfolio + reconcile, T2.3 kill switch).
+- **T1.1 transport** (`engine/transport/`):
+  - `proto/`: Spotware protos vendored at commit a9676f2 ("100 Release", MIT), with sha256s in `VENDOR.json`. Generated `*_pb2.py/.pyi` come from `scripts/gen_openapi_proto.py generate|check|fetch` (protoc via `uv run --with grpcio-tools==1.86.0`; not a project dependency).
+  - `framing.py`: big-endian length prefix, 32 MiB frame cap, unknown payloadTypes surfaced rather than treated as fatal.
+  - `ratelimit.py`: **sliding-window** limiter, so no 1 s window ever exceeds 50 (or 5 for historical). A full token bucket would admit about 2N per sliding second.
+  - `backoff.py`: exponential backoff with jitter.
+  - `client.py`: clientMsgId correlation with timeouts; every inbound message also goes to listeners; fail-fast `NotConnected`; `RequestTimeout`/`ConnectionLost` mean the outcome is unknown and the caller must reconcile, nothing is retried; 10 s heartbeat; liveness probe (VersionReq) after 2x heartbeat of silence; reconnect supervisor running `session_init`; `FatalSessionError` stops reconnecting; `force_reconnect()`.
+  - Tests: 43, against a local fake server (`tests/unit/transport/fake_server.py`, TCP and TLS with a self-signed cert from the openssl CLI).
+- **T1.2 auth** (`engine/auth/`):
+  - `tokens.py`: the token store is `state/openapi_tokens.json` (0600, atomic writes, git-ignored). The env seed pair is fingerprinted, so a new pair from the human wins over the store. Refresh goes through `ProtoOARefreshTokenReq`, rotates the pair and persists it before use. One refresh in flight at a time. A rejected refresh is non-retryable; a transport failure is retryable.
+  - `session.py`: app auth (CH_CLIENT_AUTH_FAILURE is fatal), refresh if near expiry or invalidated, account discovery (refuses live and ambiguous accounts), account auth with one refresh-and-retry. Token-invalidated and account-disconnect events trigger a reconnect. `can_trade` comes from SCOPE_TRADE.
+  - Tests: 44, including a check that no secret ever appears in logs.
+- **T1.3 gateway + market data**:
+  - `engine/transport/gateway.py` `OpenApiGateway` implements BrokerGateway and matches the QA fake's report conventions. LIMIT/STOP orders send absolute SL/TP plus GTD expiry; MARKET orders send relative SL/TP from the current quote. Wrong-side SL/TP, a view-only token, a bad volume step or extra price decimals are refused locally and nothing is sent. Reports are deduplicated by exec_id. AccountState is emitted after fills and every 1 s while positions are open. Reconnect reloads the spec and re-subscribes spots. `history()` returns the downloader.
+  - `transport/{convert,spec,execution,history,errors}.py`: convert holds all scaling; spec handles the commission types, dynamic-leverage tiers and the schedule converted to UTC (DST-aware, split at the week wrap); errors is the public exception hierarchy (QA asked to subclass it).
+  - `engine/market_data/`: `bars.py` is the single BarBuilder for live and backtest, checked against an independent naive reference on 3000 ticks (5s/15s/1m); `recorder.py` writes Parquet through the storage helper with session-aware gap detection and `gaps.jsonl`; `schedule.py`; `backfill.py` fetches day by day.
+  - `engine/portfolio/baseline.py`: persisted start capital, day-start equity and peak equity, rolling on risk's `trading_day_start_ns`.
+  - Tests: 32 gateway tests on a wire-level fake broker, plus convert/spec, history, bars/schedule, recorder/backfill and baseline tests.
+- Still unverified on demo (findings §5): the scaling of the tier `leverage` field, whether USD_PER_LOT commission is per side, the tick-data delta sign (inferred and validated per page), and per-deal minimum commission, which SymbolSpec cannot carry.
+- Earlier work: `engine/auth/credentials.py`, the spike scripts and `docs/findings/connectivity.md` (all committed).
+- Blockers (human): Open API app activation with a trading scope; `.env.demo` must have CTRADER_ENV restored. No unit test depends on either.
 
 ## risk-engine
-IN PROGRESS: T1.4-T1.9 (sizing, checks, limits, margin_guard, filters, sharpe_gate)
+DONE: T1.4-T1.9 (committed 5d7356d, d5991b9). Idle; waiting for qa-verifier findings.
+- Entry point: `engine.risk.DefaultRiskEngine(config, news, spec=None, *, killed=False, kill_reason=None)` (RiskEngine protocol incl. ADR-011 `working_orders`). Gate: `engine.gate.SharpeGateImpl(gate_cfg)` (SharpeGate protocol).
+- Since the commit:
+  - `engine/gate/sharpe_gate.py`, with `tests/unit/gate/test_sharpe_gate.py`
+  - spec optional, failing closed until known (`build_risk_engine` factory removed per lead: not in CONTRACTS)
+  - `filters.trading_day_start_ns`
+  - BRIEF §5 rule→test traceability (`tests/unit/risk/test_brief_coverage.py`)
+  - `docs/findings/risk.md`
+- Verified: tests/unit/{risk,gate} plus tests/property green (204 passed); `mypy --strict` and ruff clean on my paths.
+- qa-verifier T1.19: 43/43 property tests pass, no failures. On their A6 note, the loss streak now carries over the trading-day boundary (`limits.merge_streak_history`), with 3 new tests; 221 tests green.
+- Coordination: semantics sent to qa-verifier (the lead is moving it to a DefaultRiskEngine adapter in tests/fakes/risk_adapter.py). Five interface answers and the Sharpe definition (per-trade, per-notional, non-annualised) sent to quant-research, who will mirror it in their findings.
+- ADR-014: SL-feasibility, stop-out and Mode B risk use per-side commission = max(rate × lots, min_commission_per_side), via `checks.loss_at_sl` (a function of lots; it replaces `loss_per_lot`). 5 new tests plus the minimum randomized in the property tests. `make verify` green (729 Python + 62 dashboard tests).
+- Decided (ADR-013): A3 (kill triggers = the kill-rule rows plus manual) and A11 (friday_flatten 0 = off). Still open [human]: placeholder sharpe_threshold/max_spread.
 
 ## quant-research
-IN PROGRESS: T1.10-T1.13 (strategy base + synthetic ticks, backtest engine with stub risk, cost/fill/latency model, metrics + Monte Carlo). T1.14 blocked on T1.4-T1.8.
+DONE: T1.10-T1.14 (Wave 1 lane complete). Findings: `docs/findings/quant.md`.
+- T1.10: `engine/strategies/base.py` (`BaseStrategy`, `LookAheadError`, `build_signal`) and `backtest/synthetic.py` (SYNTHETIC regime-switching ticks with daily-break and news spread widening).
+- T1.11/T1.14: `backtest/engine.py` + `broker_sim.py` now drive the real `engine.risk.DefaultRiskEngine` per ADR-011:
+  - `check_limits` on every tick, so it also precedes any `evaluate`
+  - `now_ns` = tick receive time; `working_orders` passed
+  - level-triggered actions executed idempotently with order latency
+  - trading days from `engine.risk.filters.trading_day_start_ns`
+  The stub (`backtest/stub_risk.py`) and my own calendar are deleted. About 100k ticks/s.
+- T1.12: `cost_model.py` and `fills.py`.
+  - Conservative fills: limits and TP fill only when price trades through; SL, STOP and TP fill at the worst of the level, the triggering tick and the next tick.
+  - Latency 200 ms from config; commission from SymbolSpec, rounded up; slippage on market-type fills; margin tiers; Smart Stop Out at 50%.
+- T1.13: `metrics.py`, `montecarlo.py`, `output.py`.
+  - PRIMARY Sharpe = the gate's statistic (A17), computed with `engine.gate.sharpe_gate` functions. It is per trade and not annualised.
+  - A `gate` replay block is added when `RiskConfig.gate` is given.
+  - Monte Carlo reports P(each kill), median days and trades to ruin, and terminal-equity percentiles.
+- Verified: `make verify` green (598 py tests). 99 tests in `tests/unit/{backtest,strategies}`:
+  - hand-calculated costs, fills and P&L
+  - determinism
+  - no-look-ahead (mutation-checked)
+  - real-risk wiring: no fail-closed wiring rejections on a synthetic run, and a hand-calculated daily-limit lock released at the next trading day
+- Preliminary `sharpe_threshold` basis: from the zero-edge null distribution, 0.20-0.30 per trade (the 1.0 placeholder keeps everything in shadow). The final value comes from walk-forward on real ticks in Wave 2.
+- Open items:
+  - Bars: the backtest now uses the live `engine.market_data.bars.BarBuilder` (one implementation, BRIEF §7); look-ahead tests are mutation-checked against it. `backtest/bars.py` is deleted.
+  - ADR-014 applied: every simulator knob comes from `config/default.yaml` (`BacktestSettings.from_config`, no code defaults; a test pins the YAML defaults to the earlier values), and `SymbolSpec.min_commission_per_side` is applied per side as max(rate x lots, minimum), rounded up (hand-calculated tests).
+  - Unverified cTrader behaviours: marketable limit on arrival, relative SL/TP on market orders.
+  - Hard-loss kill redundancy (quant.md §5).
 
 ## dashboard
 DONE: T1.15 storage, T1.16 API + mock_source, T1.17 live page (Wave 1)
@@ -77,4 +124,9 @@ DONE: T1.15 storage, T1.16 API + mock_source, T1.17 live page (Wave 1)
 - Open items for the lead: (1) `websockets` is NOT installed, so uvicorn cannot serve /ws (add to pyproject); (2) there is no bus topic for `ClosedTrade`, so `/trades` stays empty until one exists (proposal: additive `trade.closed` topic; recorder already has `Database.add_closed_trade`); (3) `GET /limits` is an additive endpoint not in §7; (4) TypeScript pinned to ~5.9 because openapi-typescript needs the TS 5 JS API.
 
 ## qa-verifier
-IN PROGRESS: T1.18 fake broker, T1.19 risk property tests, T1.20 replay harness
+DONE (ACCEPTED by lead): T1.18 fake broker, T1.19 risk + Sharpe gate property tests, T1.20 replay harness. ADR-014 applied to the fake (Position.label, min commission per side); my suites 123 passed
+- T1.18 `tests/fakes/fake_broker.py`: deterministic in-process Open API `BrokerGateway` (sim clock, seeded). Per-order `OrderScript`: fills/partials, slippage, rejects (execution event, order error keyed by clientMsgId, uncorrelated = silence), ack/fill delays, duplicates, reorder, positions without SL/TP, disconnect before/after the broker. Plus token expiry, rate limit, leverage/balance changes, broker SL/TP triggers, 50% Smart Stop Out (partial), expiry, clock skew, `tick_at` replay. `broker.violations` flags resend-without-reconcile, orders before reconcile, duplicate client ids; `broker.stop_outs` records stop-outs. Helpers: `tests/fakes/{specs,ticks,factories,risk_adapter}.py`. 51 self-tests.
+- T1.19 `tests/property/test_risk_invariants.py` (38, incl. the cross-day loss streak after risk-engine's A6 fix) + `test_sharpe_gate_invariants.py` (7), written from BRIEF §5 before reading engine/risk. Run against `DefaultRiskEngine(risk, news, spec)` and `SharpeGateImpl` (ADR-011 wiring); **all pass, no xfail left, no risk findings**. Negative tests are differential (the same case without the fault must be approved), so a fail-closed engine can't pass them vacuously; cooldown/daily-lock tests use fresh timestamps and have positive controls. Validated against a scratch reference: 14/14 risk mutants and 3/3 gate mutants caught. `HYPOTHESIS_EXPLORE=1` for random search (clean).
+- T1.20 `tests/replay/`: harness (ticks → strategy → check_limits/evaluate per ADR-011 → orders → fake broker) with canonical-JSON digest. Identical across runs, across processes with different PYTHONHASHSEED, and Parquet (decimal128) vs in-memory; stub and real risk engines. In-test `TickMomentum` until quant-research strategies exist.
+- Fake broker errors now subclass `engine/transport/errors.py` (NotConnected / ConnectionLost / OpenApiError / TradingNotPermitted), per broker-connectivity; like the real gateway, `place()` refuses bad volume, wrong-side SL/TP and excess price decimals locally (`local_validation=False` to reach the broker-side rejection events); its gateway matches the fake's report conventions. Contract gaps 1-4 closed by ADR-014.
+- Wave 2 plan: fault case "restart mid loss-streak across the day boundary" must drive the real startup path (main.py loading closed trades from storage into `DefaultRiskEngine(..., recent_closed_trades=...)`, risk-engine hook). Expected to fail until the lead wires it.

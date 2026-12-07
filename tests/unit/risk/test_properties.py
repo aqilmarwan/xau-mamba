@@ -10,7 +10,6 @@ from hypothesis import strategies as st
 
 from engine.config import SizingMode
 from engine.contracts import OrderType, Position, Side, Signal
-from engine.risk.checks import loss_per_lot
 from engine.risk.sizing import size_full_margin
 from tests.unit.risk.factories import (
     NOW,
@@ -31,6 +30,17 @@ money = st.decimals(min_value=D("0.01"), max_value=D("100000"), places=2)
 margin_per_min = st.decimals(min_value=D("0.01"), max_value=D("500"), places=2)
 steps = st.sampled_from([(D("0.01"), D("0.01")), (D("0.10"), D("0.05")), (D("1"), D("0.5"))])
 price_offsets = st.decimals(min_value=D("-30"), max_value=D("30"), places=2)
+min_commissions = st.one_of(st.none(), st.decimals(min_value=D("0"), max_value=D("5"), places=2))
+
+
+def expected_loss_at_sl(
+    *, entry: D, sl: D, lots: D, spread: D, slippage: D, rate: D, minimum: D | None
+) -> D:
+    """Independent oracle for BRIEF §5.1 loss at SL with the ADR-014 minimum commission."""
+    per_side = max(rate * lots, minimum if minimum is not None else D(0))
+    return (abs(entry - sl) + spread + slippage) * D(100) * lots + 2 * per_side
+
+
 PROPS = settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 
 
@@ -118,6 +128,7 @@ positions_st = st.lists(
     vol=steps,
     mode_b=st.booleans(),
     positions=positions_st,
+    min_comm=min_commissions,
 )
 def test_engine_decisions_respect_volume_sl_tp_and_loss_invariants(
     equity: D,
@@ -129,9 +140,10 @@ def test_engine_decisions_respect_volume_sl_tp_and_loss_invariants(
     vol: tuple[D, D],
     mode_b: bool,
     positions: list[Position],
+    min_comm: D | None,
 ) -> None:
     min_lots, step = vol
-    s = spec(min_lots=min_lots, step_lots=step)
+    s = spec(min_lots=min_lots, step_lots=step, min_commission_per_side=min_comm)
     config = CFG_B if mode_b else CFG_A
     acct = account(
         str(equity),
@@ -170,14 +182,16 @@ def test_engine_decisions_respect_volume_sl_tp_and_loss_invariants(
     assert all(p.side is side for p in positions)
     assert len(positions) < config.sizing.max_positions
     # loss at SL within the per-trade limit
-    pll = loss_per_lot(
+    loss = expected_loss_at_sl(
         entry=entry,
         sl=d.sl,
-        spec=s,
+        lots=d.lots,
         spread=mkt.spread,
-        slippage_buffer=config.per_trade.slippage_buffer_points,
+        slippage=config.per_trade.slippage_buffer_points,
+        rate=s.commission_per_lot_side,
+        minimum=min_comm,
     )
-    assert d.lots * pll <= equity * config.per_trade.max_loss_per_trade_pct
+    assert loss <= equity * config.per_trade.max_loss_per_trade_pct
     # margin within budget (linear broker figure)
     assert acct.margin_used + d.lots / min_lots * em <= equity * config.sizing.margin_usage
 
@@ -204,6 +218,7 @@ def _check_approved_invariants(
     vol=steps,
     mode_b=st.booleans(),
     tiers=st.booleans(),
+    min_comm=min_commissions,
 )
 def test_realistic_signals_mostly_approved_and_always_within_limits(
     data: st.DataObject,
@@ -215,9 +230,15 @@ def test_realistic_signals_mostly_approved_and_always_within_limits(
     vol: tuple[D, D],
     mode_b: bool,
     tiers: bool,
+    min_comm: D | None,
 ) -> None:
     min_lots, step = vol
-    s = spec(min_lots=min_lots, step_lots=step, leverage_tiers=TIERS if tiers else [])
+    s = spec(
+        min_lots=min_lots,
+        step_lots=step,
+        leverage_tiers=TIERS if tiers else [],
+        min_commission_per_side=min_comm,
+    )
     config = CFG_B if mode_b else CFG_A
     n_open = data.draw(st.integers(0, 2), label="n_open")
     positions = [
@@ -261,12 +282,14 @@ def test_realistic_signals_mostly_approved_and_always_within_limits(
         s_step=step,
         s_max=s.max_lots,
     )
-    pll = loss_per_lot(
+    loss = expected_loss_at_sl(
         entry=D("2650.00"),
         sl=d.sl,
-        spec=s,
+        lots=d.lots,
         spread=mkt.spread,
-        slippage_buffer=config.per_trade.slippage_buffer_points,
+        slippage=config.per_trade.slippage_buffer_points,
+        rate=s.commission_per_lot_side,
+        minimum=min_comm,
     )
-    assert d.lots * pll <= equity * config.per_trade.max_loss_per_trade_pct
+    assert loss <= equity * config.per_trade.max_loss_per_trade_pct
     assert used + d.lots / min_lots * em <= equity * config.sizing.margin_usage

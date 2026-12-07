@@ -237,13 +237,14 @@ def test_sl_at_breakeven_or_better_both_sides() -> None:
 
 
 def ff(equity: str = "125", loss_per_lot: str = "247", **kw):  # type: ignore[no-untyped-def]
+    per_lot = D(loss_per_lot)
     return size_fixed_fractional(
         equity=D(equity),
         margin_used=D(kw.pop("margin_used", "0")),
         cfg=kw.pop("sizing", mode_b().sizing),
         spec=kw.pop("symbol", spec()),
         price=D("2650"),
-        loss_per_lot=D(loss_per_lot),
+        loss_at_sl=kw.pop("loss_at_sl", lambda lots: per_lot * lots),
         expected_margin_per_min_lot=kw.pop("em", EM_MIN),
     )
 
@@ -274,3 +275,22 @@ def test_mode_b_min_lot_exceeds_risk_skips() -> None:
     r = ff(equity="100")
     assert not r.ok
     assert r.reason == "skip: min lot risk 2.5% > risk_per_trade 2%"
+
+
+def test_mode_b_risk_includes_minimum_commission() -> None:
+    # price loss 2.40 per oz -> 2.40 per 0.01 lot; min commission 1.00 per side dominates
+    s = spec(min_commission_per_side=D("1.00"))
+    from engine.risk.checks import loss_at_sl
+
+    loss = loss_at_sl(
+        entry=D("2650"), sl=D("2648"), spec=s, spread=D("0.2"), slippage_buffer=D("0.2")
+    )
+    # 2% of 200 = 4.00; 0.01 lot loses 2.40 + 2 x 1.00 = 4.40 > 4 -> skip
+    r = ff(equity="200", symbol=s, loss_at_sl=loss)
+    assert not r.ok
+    assert r.reason == "skip: min lot risk 2.2% > risk_per_trade 2%"
+    # without the minimum the same trade fits (2.40 + 0.07 = 2.47)
+    plain = loss_at_sl(
+        entry=D("2650"), sl=D("2648"), spec=spec(), spread=D("0.2"), slippage_buffer=D("0.2")
+    )
+    assert ff(equity="200", loss_at_sl=plain).ok

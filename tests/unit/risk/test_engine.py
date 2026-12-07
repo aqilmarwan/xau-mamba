@@ -113,12 +113,11 @@ def test_check_limits_quiet_when_everything_is_fine() -> None:
     assert engine().check_limits(account(), [], [position()], market(), NOW) == ([], [])
 
 
-def test_build_risk_engine_factory_without_spec_fails_closed_until_spec_known() -> None:
-    from engine.config import load_risk
+def test_engine_without_spec_fails_closed_until_spec_known() -> None:
+    from engine.config import NewsCalendar, load_risk
     from engine.contracts import RiskActionKind, RiskEventKind
-    from engine.risk import build_risk_engine
 
-    e = build_risk_engine(load_risk())
+    e = DefaultRiskEngine(load_risk(), NewsCalendar())
     assert isinstance(e, RiskEngine)
     assert e.spec is None
     ev, acts = e.check_limits(account(), [], [position()], market(), NOW)
@@ -130,12 +129,3 @@ def test_build_risk_engine_factory_without_spec_fails_closed_until_spec_known() 
     d = e.evaluate(signal(), account(), [], spec(), market(), EM_MIN, NOW)
     assert d.approved, d.reasons
     assert e.check_limits(account(), [], [position()], market(), NOW + S) == ([], [])
-
-
-def test_build_risk_engine_restores_kill_flag() -> None:
-    from engine.config import load_risk
-    from engine.risk import build_risk_engine
-
-    e = build_risk_engine(load_risk(), killed=True, kill_reason="flag file")
-    assert e.killed
-    assert e.kill_reason == "flag file"
