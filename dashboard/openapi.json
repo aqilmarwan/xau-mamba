@@ -1604,7 +1604,8 @@
           "RECONCILE_MISMATCH",
           "KILL_SWITCH",
           "ORDER_REJECTED",
-          "UNPROTECTED_POSITION"
+          "UNPROTECTED_POSITION",
+          "GATE_NOT_SEEDED"
         ],
         "title": "RiskEventKind",
         "type": "string"

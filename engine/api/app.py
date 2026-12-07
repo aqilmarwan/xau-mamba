@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Any
@@ -32,7 +33,7 @@ from engine.api.models import (
 from engine.api.recorder import Recorder
 from engine.api.state import StateTracker
 from engine.bus import Bus
-from engine.config import AppConfig
+from engine.config import REPO_ROOT, AppConfig
 from engine.contracts import (
     ClosedTrade,
     RiskAction,
@@ -44,6 +45,8 @@ from engine.storage import Database
 
 MAX_EQUITY_POINTS = 2000
 KILL_REASON = "manual: dashboard kill button"
+KillHandler = Callable[[str], Awaitable[None]]
+log = logging.getLogger(__name__)
 
 
 def resolve_bind(host: str, bind_lan: bool) -> str:
@@ -89,14 +92,24 @@ def create_app(
     *,
     dashboard_dist: Path | None = None,
     run_background: bool = True,
+    record: bool = True,
+    kill_handler: KillHandler | None = None,
 ) -> FastAPI:
-    """Build the app. ``run_background=False`` skips the bus consumers (unit tests that
-    drive the tracker/hub by hand)."""
+    """Build the app.
+
+    - ``run_background=False`` skips every bus consumer (tests that drive them by hand).
+    - ``record=False`` skips the SQLite recorder: the engine runs its own, and a second one
+      would write every row twice.
+    - ``kill_handler`` is what ``POST /kill`` calls (the engine's kill path, the same one the
+      CLI uses). Without it the endpoint publishes ``RiskAction(KILL)`` on the bus instead.
+    """
     api_cfg = cfg.engine.api
     tracker = StateTracker(float(cfg.risk.filters.stale_after_seconds))
     hub = Hub(bus, api_cfg.ws_tick_hz)
     recorder = Recorder(db)
     runs_dir = Path(cfg.engine.storage.runs_dir)
+    if not runs_dir.is_absolute():
+        runs_dir = REPO_ROOT / runs_dir
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -110,8 +123,9 @@ def create_app(
             tasks = [
                 asyncio.create_task(tracker.run(bus), name="api-state"),
                 asyncio.create_task(hub.run(), name="api-hub"),
-                asyncio.create_task(recorder.run(bus), name="api-recorder"),
             ]
+            if record:
+                tasks.append(asyncio.create_task(recorder.run(bus), name="api-recorder"))
             await asyncio.sleep(0)  # let the subscriptions register before serving
         try:
             yield
@@ -227,10 +241,21 @@ def create_app(
         del body  # validated by the schema: confirm must equal "KILL"
         if tracker.kill.killed:
             return KillResponse(accepted=True, already_killed=True, kill=tracker.kill)
-        bus.publish(
-            Topic.RISK_ACTION,
-            RiskAction(kind=RiskActionKind.KILL, position_id=None, reason=KILL_REASON),
-        )
+        action = RiskAction(kind=RiskActionKind.KILL, position_id=None, reason=KILL_REASON)
+        if kill_handler is None:
+            bus.publish(Topic.RISK_ACTION, action)
+        else:
+            try:
+                await kill_handler(KILL_REASON)
+            except Exception as exc:
+                log.exception("kill handler failed")
+                # Belt and braces: the risk loop also listens for this action on the bus.
+                with suppress(Exception):
+                    bus.publish(Topic.RISK_ACTION, action)
+                raise HTTPException(
+                    500, f"kill handler failed ({type(exc).__name__}); fallback action published"
+                ) from exc
+            await asyncio.sleep(0)  # let the tracker see the KillState the handler published
         return KillResponse(accepted=True, already_killed=False, kill=tracker.kill)
 
     @app.websocket("/ws")

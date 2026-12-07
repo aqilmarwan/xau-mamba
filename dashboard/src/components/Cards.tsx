@@ -105,7 +105,7 @@ export function EventsFeed(props: { events: RiskEvent[]; tz: string }) {
       {props.events.slice(0, 30).map((e) => (
         <li key={`${e.ts_ns}-${e.kind}-${e.message}`} className={`sev-${e.severity}`}>
           <span className="dim time">{fmtTime(e.ts_ns, props.tz)}</span>
-          <span className="kind">{e.kind}</span>
+          <span className="kind">{e.kind.replace(/_/g, " ")}</span>
           <span className="msg">{e.message}</span>
         </li>
       ))}

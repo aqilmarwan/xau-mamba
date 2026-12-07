@@ -10,6 +10,7 @@ describe("alerts (BRIEF §8)", () => {
     "DISCONNECTED",
     "ORDER_REJECTED",
     "STALE_DATA",
+    "GATE_NOT_SEEDED",
   ] as const)("raises an alert for %s", (kind) => {
     const a = alertForEvent(event(kind));
     expect(a).not.toBeNull();

@@ -6,7 +6,7 @@ import { LimitBar } from "./LimitBar";
 import { MarginGauge, marginZone } from "./MarginGauge";
 import { StaleBanner } from "./Banners";
 import { pricesStatus } from "./Header";
-import { StrategyCard } from "./Cards";
+import { EventsFeed, StrategyCard } from "./Cards";
 import { OrdersTable } from "./Tables";
 import { initialState } from "../lib/live";
 
@@ -239,5 +239,20 @@ describe("StrategyCard seeded badge", () => {
   it("never claims more seeds than trades in the window", () => {
     render(<StrategyCard gate={gate({ seeded_trades: 50, n_trades: 34 })} />);
     expect(screen.getByTestId("seed-badge")).toHaveTextContent("34 of 34");
+  });
+});
+
+describe("EventsFeed", () => {
+  it("shows the gate-not-seeded event as a readable warning", () => {
+    render(
+      <EventsFeed
+        tz="UTC"
+        events={[{ kind: "GATE_NOT_SEEDED", severity: "warn", ts_ns: 1_765_000_000_000_000_000, message: "no backtest seed" }]}
+      />,
+    );
+    const row = screen.getByTestId("events-feed").querySelector("li");
+    expect(row).toHaveClass("sev-warn");
+    expect(row).toHaveTextContent("GATE NOT SEEDED");
+    expect(row).toHaveTextContent("no backtest seed");
   });
 });

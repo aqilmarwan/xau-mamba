@@ -690,7 +690,7 @@ export interface components {
          * RiskEventKind
          * @enum {string}
          */
-        RiskEventKind: "DAILY_LIMIT" | "COOLDOWN" | "TRAILING_DD_KILL" | "HARD_LOSS_KILL" | "MARGIN_WARN" | "MARGIN_CLOSE" | "SPREAD_BLOCK" | "SESSION_BLOCK" | "NEWS_BLOCK" | "STALE_DATA" | "DISCONNECTED" | "RECONCILE_MISMATCH" | "KILL_SWITCH" | "ORDER_REJECTED" | "UNPROTECTED_POSITION";
+        RiskEventKind: "DAILY_LIMIT" | "COOLDOWN" | "TRAILING_DD_KILL" | "HARD_LOSS_KILL" | "MARGIN_WARN" | "MARGIN_CLOSE" | "SPREAD_BLOCK" | "SESSION_BLOCK" | "NEWS_BLOCK" | "STALE_DATA" | "DISCONNECTED" | "RECONCILE_MISMATCH" | "KILL_SWITCH" | "ORDER_REJECTED" | "UNPROTECTED_POSITION" | "GATE_NOT_SEEDED";
         /**
          * Severity
          * @enum {string}

@@ -23,6 +23,7 @@ const ALERT_KINDS: ReadonlySet<RiskEventKind> = new Set<RiskEventKind>([
   "STALE_DATA",
   "UNPROTECTED_POSITION",
   "RECONCILE_MISMATCH",
+  "GATE_NOT_SEEDED",
 ]);
 
 const TITLES: Partial<Record<RiskEventKind, string>> = {
@@ -37,6 +38,7 @@ const TITLES: Partial<Record<RiskEventKind, string>> = {
   STALE_DATA: "Stale market data",
   UNPROTECTED_POSITION: "Position without SL/TP",
   RECONCILE_MISMATCH: "Reconciliation mismatch",
+  GATE_NOT_SEEDED: "Sharpe gate not seeded: shadow only",
 };
 
 let seq = 0;
