@@ -334,7 +334,10 @@ The final values in §2 come from this procedure, not from the synthetic study.
      (`engine/market_data/spec_archive.py`:
      `<ticks_dir>/<SYMBOL>/spec/spec-<ts_ns>.json`, written on every change). The scripts pick
      the snapshot in force at `--date-from` when `--spec` is omitted. It carries the REAL
-     commission, minimum commission, leverage tiers, schedule and holidays.
+     commission, minimum commission, leverage tiers, schedule and holidays. If the spec
+     changed inside the range, the study prints a WARNING and records it in the dataset label
+     in `study.json` (the same rule as the weekly report, `backtest.live_report.resolve_spec`).
+     `--spec <json>` overrides the archive.
    - Spot-check the data first: no multi-hour gaps inside sessions (the recorder's
      `gaps.jsonl`), and spreads that look plausible (the `report.md` spread line from §11).
 2. **Walk-forward study** (writes the `-oos_edge` run with `data_source_kind=recorded`, which

@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from run_synthetic import MONDAY_2026_01_05, synthetic_spec
 
+from backtest.live_report import resolve_spec
 from backtest.metrics import compute_metrics, gate_replay
 from backtest.montecarlo import KillThresholds, day_blocks, run_monte_carlo
 from backtest.output import DataSourceKind, RunKind, git_sha, to_jsonable, write_run
@@ -60,7 +61,6 @@ from backtest.walkforward import (
 )
 from engine.config import REPO_ROOT, GateConfig, load_config
 from engine.contracts import SymbolSpec
-from engine.market_data.spec_archive import SpecArchive
 from engine.strategies.momentum_v1 import MomentumV1Params
 
 NS = 1_000_000_000
@@ -215,23 +215,39 @@ def datasets_from_args(
     if args.recorded_ticks is None:
         spec, regime, null = datasets(args.days, args.rate_scale, args.commission, args.leverage)
         return spec, regime, null, DataSourceKind.SYNTHETIC
-    if args.spec is not None:
-        spec = SymbolSpec.model_validate_json(args.spec.read_text())
-    else:
-        if args.date_from is None:
-            raise SystemExit("--recorded-ticks needs --spec or --date-from (spec archive lookup)")
-        t0 = int(datetime(*args.date_from.timetuple()[:3], tzinfo=UTC).timestamp()) * 10**9
-        archived = SpecArchive(args.recorded_ticks, args.symbol).at(t0)
-        if archived is None:
-            raise SystemExit("no --spec and no archived spec snapshot at --date-from")
-        spec = archived
+    if args.spec is None and args.date_from is None:
+        raise SystemExit("--recorded-ticks needs --spec or --date-from (spec archive lookup)")
+    day_ns = 86_400 * 10**9
+    start_ns = (
+        int(datetime(*args.date_from.timetuple()[:3], tzinfo=UTC).timestamp()) * 10**9
+        if args.date_from
+        else 0
+    )
+    end_ns = (
+        int(datetime(*args.date_to.timetuple()[:3], tzinfo=UTC).timestamp()) * 10**9 + day_ns
+        if args.date_to
+        else 2**62
+    )
+    # Same rule and warning as the weekly report (tested in tests/unit/backtest): the spec in
+    # force at the start of the range, warn if it changed inside the range; --spec overrides.
+    resolved, spec_note = resolve_spec(
+        args.spec, args.recorded_ticks, args.symbol, start_ns, end_ns
+    )
+    if resolved is None:
+        raise SystemExit(spec_note)
+    spec = resolved
+    if "WARNING" in spec_note:
+        print(spec_note, file=sys.stderr, flush=True)
     src = ParquetSource(
         root=str(args.recorded_ticks.resolve()),
         symbol=args.symbol,
         digits=spec.digits,
         start=args.date_from,
         end=args.date_to,
-        label=f"RECORDED {args.symbol} {args.date_from or 'start'}..{args.date_to or 'end'}",
+        label=(
+            f"RECORDED {args.symbol} {args.date_from or 'start'}..{args.date_to or 'end'} "
+            f"({spec_note})"
+        ),
     )
     _, _, null = datasets(args.days, args.rate_scale, args.commission, args.leverage, spec=spec)
     return spec, src, null, DataSourceKind.RECORDED

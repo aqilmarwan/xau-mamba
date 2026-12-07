@@ -26,15 +26,17 @@ Human-gated proposals waiting (docs/findings/quant.md, SYNTHETIC): sharpe_thresh
 
 | Task | Owner | Depends on | State |
 |---|---|---|---|
-| T3.1 docs/RUNBOOK.md: start/stop, preflight, kill and reset, reconnect, incident steps, log and DB locations | qa-verifier | - | OPEN |
+| T3.1 docs/RUNBOOK.md: start/stop, preflight, kill and reset, reconnect, incident steps, log and DB locations | qa-verifier | - | DONE (e37071e, C-10 row 206614c) |
 | T3.2 engine on demo, 30+ min smoke session (preflight, ticks, gate status, account freshness, kill drill) | lead | human: Open API app active (trading scope), `.env.demo` CTRADER_ENV=demo + CTRADER_ACCOUNT_ID=ctidTraderAccountId, chmod 600 | BLOCKED (human) |
-| T3.3 weekly live-vs-backtest report (script + doc), rerun T2.6 on recorded ticks once available | quant-research | recorded ticks (T3.2) for real numbers; build on fixtures now | OPEN |
-| T3.4 docs/GO_LIVE_CHECKLIST.md (demo-evidence items PENDING until T3.2+) | qa-verifier | T3.1 | OPEN |
+| T3.3 weekly live-vs-backtest report (script + doc), rerun T2.6 on recorded ticks once available | quant-research | recorded ticks (T3.2) for real numbers; build on fixtures now | DONE on fixtures (cecb631); first real report needs T3.2 ticks |
+| T3.4 docs/GO_LIVE_CHECKLIST.md (demo-evidence items PENDING until T3.2+) | qa-verifier | T3.1 | DONE (f7d866a; C-10 PASS 206614c). Verdict NOT READY: demo evidence pending, G-4 sizing FAIL (human) |
 
 Wave 3 exit: >= 2-4 weeks on demo; checklist filled in -> **human decides on live**.
 
 ## lead
 IN PROGRESS: Wave 3 opened 2026-12-07 (Wave 2 exit met at 9af7d0d). T3.2 BLOCKED on the human (Open API activation, `.env.demo`).
+- Wave 3 so far: SpecArchive wired (5708e51); ORDER_REJECTED risk events (7dca5d3); C-10 clean-reconcile pre-flight gate (ADR-019, 206614c). HEAD 206614c green in a clean worktree: 942 py + 85 dashboard.
+- Remaining: T3.2 demo smoke session, then 2-4 weeks of demo forward testing, weekly T3.3 reports, gate seed from recorded ticks (checklist F-6), human decisions G-1..G-8.
 - CONTRACTS FROZEN (ADR-010). `make verify` green. `docs/findings/connectivity.md` committed (af83e69).
 - Route decided by the human: Open API execution (ADR-009). FIX for QUOTE prices only, if measured better.
 - Human blockers (don't block Wave 1): Open API app activation (trading scope); `.env.demo` needs CTRADER_ENV=demo restored and CTRADER_ACCOUNT_ID fixed; FIX_* keys optional.
@@ -142,7 +144,7 @@ DONE: T1.15 storage, T1.16 API + mock_source, T1.17 live page (Wave 1)
 
 ## qa-verifier
 DONE: T3.1 RUNBOOK, T3.4 GO_LIVE_CHECKLIST (Wave 3). Waiting for demo access (Open API activation) to fill section F; qa never approves live, the human decides
-- T3.4 DONE: docs/GO_LIVE_CHECKLIST.md: A hard rules 7 PASS; B risk 21 PASS (offline); C testing/pre-flight 9 PASS + 1 FAIL (C-10 reconciliation clean not gated at startup, LOW, sent to lead); D connectivity 9 offline PASS / 5 demo PENDING; E phases 2 PASS / 6 PENDING; F demo evidence 9 PENDING (incl. kill drill, R-5, gate seed on recorded ticks, live-vs-backtest); G human 1 FAIL (G-4 synthetic P(kill)=1.00 at USD 125) / 7 PENDING. Every cited test id verified to exist. Verdict: NOT READY FOR LIVE.
+- T3.4 DONE: docs/GO_LIVE_CHECKLIST.md: A hard rules 7 PASS; B risk 21 PASS (offline); C testing/pre-flight 10 PASS (C-10 reconciliation-clean now gated by the lead's main.py; E2E test_c10_unattributed_position_at_startup_blocks_arming; kill test seeds an own-labelled position); D connectivity 9 offline PASS / 5 demo PENDING; E phases 2 PASS / 6 PENDING; F demo evidence 9 PENDING (incl. kill drill, R-5, gate seed on recorded ticks, live-vs-backtest); G human 1 FAIL (G-4 synthetic P(kill)=1.00 at USD 125) / 7 PENDING. Every cited test id verified to exist. Verdict: NOT READY FOR LIVE.
 - T3.1 DONE: docs/RUNBOOK.md (start/stop with caffeinate+tee, pre-flight table, kill switch trigger/status/reset, reconnect/reconcile/protection, alert table for every RiskEventKind incl. GATE_NOT_SEEDED and holidays, SQLite lookups, incident checklist). Every command marked [ran] (executed 2026-12-07: kill-switch CLI incl. both refusals, mock API /kill 202/422, SQLite queries on a real engine DB from a fake-broker drill, caffeinate wrapper) or [code] (needs Open API credentials).
 - T2.11 DONE: `docs/reviews/execution_review.md` (T2.1-T2.3 working tree on 0418ada): 0 critical, 0 high, 1 medium (X-1 trade opened+closed during an outage declared LOST, no trade.closed: lead contract deal history + broker-connectivity), 3 low (X-2 untracked tasks, X-3 kill never re-flattens, X-4 two kill-state sources: lead main.py), 1 info. Failing tests in `tests/integration/test_execution_review.py`. Fake: MARKET SL/TP now relative to the actual fill (as on the wire).
 - Responses: X-2, X-3 FIXED and verified (X-3 marker removed); X-4 → ADR-018 (flag file only, lead main.py); X-1 → ADR-017 (`BrokerGateway.deals_since`): FakeBroker implements it (`test_deals_since_reports_a_trade_made_while_disconnected`); X-1 test stays xfail until broker-connectivity's resolution path lands.
