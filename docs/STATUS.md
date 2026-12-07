@@ -15,7 +15,9 @@ Each agent edits **only its own section**. Format: `STATE: task`, then bullet no
 | **3** | Demo forward test | Everyone fixes their own modules; quant-research: weekly live-vs-backtest comparison; qa-verifier: runbook and go-live checklist | ≥ 2–4 weeks on demo; checklist filled in → **human decides on live** |
 
 ## lead
-IN PROGRESS: Wave 0 (waiting on T0.1c / T0.2 from broker-connectivity to freeze CONTRACTS)
+BLOCKED: Wave 0 exit, waiting on the HUMAN
+- (1) FIX_* keys missing from .env.demo, so T0.1c can't run. (2) Open API app not active (CH_CLIENT_AUTH_FAILURE "OA client is not in active state"), so T0.1a can't run: no spec/leverage/commission/account state.
+- Decision needed from the human: wait for Spotware activation vs a human-entered interim symbol spec.
 - Pivot applied (ADR-006).
 - DONE T0.3 scaffold (pyproject + uv.lock, package layout, ruff/mypy strict/pytest with `demo` marker).
 - DONE T0.4 contracts in `engine/contracts/` (DRAFT, mirrors docs/CONTRACTS.md; JSON round-trip tests).
@@ -24,7 +26,13 @@ IN PROGRESS: Wave 0 (waiting on T0.1c / T0.2 from broker-connectivity to freeze 
 - Next: apply connectivity findings → freeze CONTRACTS (ADR) → Wave 0 report.
 
 ## broker-connectivity
-IN PROGRESS: T0.1c FIX spike on demo (scripts/spike_fix.py), then T0.1a, T0.2
+BLOCKED: T0.1c FIX spike + T0.1a Open API spike (credentials / app activation; lead notified)
+- `.env.demo` has no `FIX_*` keys. Expected: FIX_HOST, FIX_QUOTE_PORT, FIX_TRADE_PORT, FIX_SENDER_COMP_ID, FIX_USERNAME, FIX_PASSWORD (+ optional FIX_TARGET_COMP_ID, FIX_{QUOTE,TRADE}_SENDER_SUB_ID). `CTRADER_ACCOUNT_ID` is not an integer (must be ctidTraderAccountId).
+- Open API app auth fails on demo: `CH_CLIENT_AUTH_FAILURE: OA client is not in active state` -> no account-level reads until Spotware activates the app.
+- Measured without auth: Open API RTT p50 189 / p95 195 / p99 198 ms (n=300, ProtoOAVersionReq). Unauthorised sockets are closed after 30 s.
+- Docs finding: cTrader FIX NewOrderSingle has NO SL/TP tags (1000-1006 only on ExecutionReport/PositionReport). Demo test pending FIX creds.
+- Ready to run: `scripts/spike_fix.py`, `scripts/spike_openapi.py`. Added `engine/auth/credentials.py`, `engine/transport/openapi_pb.py` (+ unit tests).
+- Draft: `docs/findings/connectivity.md`.
 
 ## risk-engine
 IDLE
