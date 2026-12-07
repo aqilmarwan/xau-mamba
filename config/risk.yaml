@@ -1,0 +1,49 @@
+# LOCKED: human-approved risk defaults (BRIEF §5). Agents must not edit this file.
+# Percentages are fractions (0.20 = 20%).
+
+sizing:
+  mode: full_margin_compound        # full_margin_compound | fixed_fractional
+  margin_usage: 0.90                # fraction of equity used as the margin budget
+  max_positions: 3                  # same direction only, no hedging
+  tranches: [0.60, 0.25, 0.15]      # [1.0] = all margin on a single order
+  add_requires_all_in_profit: true
+  add_requires_sl_at_breakeven: true
+  fixed_fractional:
+    risk_per_trade_pct: 0.02
+    max_effective_leverage: 100
+
+per_trade:
+  require_sl_and_tp: true
+  max_loss_per_trade_pct: 0.20      # loss at SL incl. spread + commission + slippage buffer
+  slippage_buffer_points: 0.20      # USD per oz added to the SL distance for the feasibility check
+
+limits:
+  daily_loss_pct: 0.25              # of start-of-day equity → close everything, stop until next trading day
+  consecutive_losses: 3
+  cooldown_minutes: 30
+  trailing_dd_kill_pct: 0.40        # from peak equity → KILL
+  hard_loss_kill_pct: 0.50          # from start capital → KILL
+  max_orders_per_minute: 10
+
+margin_guard:
+  block_entries_below_pct: 100
+  close_worst_below_pct: 70         # broker stop-out is 50%; we act first
+
+filters:
+  max_spread: 0.50                  # USD per oz (placeholder; quant-research proposes a value from data, human approves)
+  daily_break_buffer_minutes: 10
+  flatten_before_daily_break: false
+  news_buffer_minutes: 15
+  flatten_before_news: false
+  friday_flatten_minutes_before_close: 30
+  stale_after_seconds: 5
+
+gate:
+  sharpe_threshold: 1.0             # placeholder; quant-research proposes a value from evidence, human approves
+  min_trades: 30
+  window_trades: 100
+  shadow_when_disabled: true
+
+kill_switch:
+  manual_reset_only: true
+  flag_file: state/KILLED
