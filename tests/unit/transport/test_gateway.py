@@ -80,8 +80,6 @@ def make_gateway(wb: WireBroker, tmp_path: Path) -> OpenApiGateway:
         c,
         TokenManager(c, TokenStore(tmp_path / "tokens.json")),
         symbol="XAUUSD",
-        baseline_path=tmp_path / "baseline.json",
-        account_refresh_s=0.05,
         clock_ns=lambda: NOW_NS,
     )
 
@@ -551,8 +549,8 @@ async def test_reconcile_maps_positions_and_orders(broker: WireBroker, gw: OpenA
     assert orders[1].client_order_id is None
 
 
-async def test_account_state_and_baseline(
-    broker: WireBroker, gw: OpenApiGateway, tmp_path: Path
+async def test_account_state_from_broker_with_placeholder_baselines(
+    broker: WireBroker, gw: OpenApiGateway
 ) -> None:
     broker.positions.append(broker.position(1, used_margin=530))
     broker.upnl_cents = {1: 250}
@@ -563,12 +561,8 @@ async def test_account_state_and_baseline(
     assert st.free_margin == Decimal("122.20")
     assert st.margin_level_pct is not None
     assert st.margin_level_pct.quantize(Decimal("0.01")) == Decimal("2405.66")
-    assert st.start_capital == st.day_start_equity == st.peak_equity == Decimal("127.50")
-    broker.upnl_cents = {1: -1000}
-    st2 = await gw.account_state()
-    assert st2.equity == Decimal("115.00")
-    assert (st2.start_capital, st2.peak_equity) == (Decimal("127.50"), Decimal("127.50"))
-    assert (tmp_path / "baseline.json").is_file()
+    # baselines are the portfolio's job; the gateway only fills placeholders
+    assert st.start_capital == st.day_start_equity == st.peak_equity == st.equity
 
 
 async def test_account_state_emitted_after_fill(broker: WireBroker, gw: OpenApiGateway) -> None:

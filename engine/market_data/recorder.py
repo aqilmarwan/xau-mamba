@@ -110,7 +110,7 @@ class TickRecorder:
 
     async def run(self, ticks: AsyncIterator[Tick]) -> None:
         """Record ``ticks`` until the iterator ends or the task is cancelled."""
-        flusher = asyncio.create_task(self._flush_loop())
+        flusher = asyncio.create_task(self.flush_loop())
         try:
             async for tick in ticks:
                 self.add(tick)
@@ -120,7 +120,8 @@ class TickRecorder:
                 await flusher
             await self.flush()
 
-    async def _flush_loop(self) -> None:
+    async def flush_loop(self) -> None:
+        """Periodic flusher for callers that feed ``add()`` themselves (see ``run``)."""
         while True:
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(self._flush_every_s):

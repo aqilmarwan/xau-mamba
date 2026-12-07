@@ -7,7 +7,11 @@ Behaviour the order manager can rely on (same as the QA fake broker):
 - ``cancel`` / ``close_position`` / ``amend_sltp`` wait for the broker and raise
   ``OpenApiError`` on refusal; their effects also arrive as reports on ``events()``.
 - ``events()`` is lossless and de-duplicated by ``exec_id``; ``AccountState`` is emitted
-  after every account-affecting event and periodically while positions are open.
+  after every account-affecting event; the periodic refresh (also while flat) belongs to
+  ``engine.portfolio.session.BrokerSession``.
+- ``AccountState`` baseline fields (start capital, day start, peak) are PLACEHOLDERS equal
+  to equity: ``engine.portfolio.Portfolio`` applies the persisted baselines. Never feed raw
+  gateway account states to risk.
 - ``reconcile()`` is the broker's truth and must be called after every (re)connect before
   any new order (BRIEF §12). ``add_state_listener`` exposes link state for the bus.
 
@@ -26,7 +30,6 @@ import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from decimal import Decimal
-from pathlib import Path
 from typing import Final
 
 from google.protobuf.message import Message
@@ -46,7 +49,6 @@ from engine.contracts import (
     Tick,
     WorkingOrder,
 )
-from engine.portfolio.baseline import DEFAULT_BASELINE_PATH, EquityBaseline
 from engine.transport.client import ClientSettings, Connector, OpenApiClient, new_client_msg_id
 from engine.transport.convert import (
     EncodingError,
@@ -103,9 +105,7 @@ class OpenApiGateway:
         tokens: TokenManager,
         *,
         symbol: str,
-        baseline_path: Path = DEFAULT_BASELINE_PATH,
         allow_live: bool = False,
-        account_refresh_s: float = 1.0,
         connect_timeout_s: float = 30.0,
         clock_ns: Callable[[], int] = time.time_ns,
         connector: Connector | None = None,
@@ -114,8 +114,6 @@ class OpenApiGateway:
         if not creds.is_demo and not allow_live:
             raise TradingNotPermitted("live endpoint refused without explicit approval")
         self._symbol = symbol
-        self._baseline_path = baseline_path
-        self._account_refresh_s = account_refresh_s
         self._connect_timeout_s = connect_timeout_s
         self._clock_ns = clock_ns
         self._session = OpenApiSession(creds, tokens, allow_live=allow_live)
@@ -130,7 +128,6 @@ class OpenApiGateway:
         self._spec: SymbolSpec | None = None
         self._extras: SymbolExtras | None = None
         self._mapper: ExecutionMapper | None = None
-        self._baseline: EquityBaseline | None = None
         self._money_digits = 2
         self._bid: int | None = None
         self._ask: int | None = None
@@ -139,8 +136,6 @@ class OpenApiGateway:
         self._tick_subs: list[_TickStream] = []
         self._events: asyncio.Queue[ExecutionReport | AccountState | None] = asyncio.Queue()
         self._refresh_task: asyncio.Task[None] | None = None
-        self._periodic_task: asyncio.Task[None] | None = None
-        self._open_positions = 0
         self._closed = False
         self.crossed_quotes = 0  # quotes with ask < bid, skipped (metrics)
 
@@ -167,12 +162,10 @@ class OpenApiGateway:
     async def connect(self) -> None:
         await self._client.start()
         await self._client.wait_connected(self._connect_timeout_s)
-        if self._periodic_task is None:
-            self._periodic_task = asyncio.create_task(self._periodic_account())
 
     async def close(self) -> None:
         self._closed = True
-        for t in (self._refresh_task, self._periodic_task):
+        for t in (self._refresh_task,):
             if t is not None:
                 t.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -242,10 +235,6 @@ class OpenApiGateway:
         self._spec, self._extras = spec, extras
         if self._mapper is None:
             self._mapper = ExecutionMapper(digits=spec.digits, lot_size=extras.lot_size)
-        if self._baseline is None:
-            self._baseline = EquityBaseline(
-                acc, lambda: self._spec_or_raise().schedule, self._baseline_path
-            )
         log.info("symbol spec loaded: %s id=%s digits=%s", spec.name, spec.symbol_id, spec.digits)
 
     async def _reference_mid(self, client: OpenApiClient, sym_id: int, digits: int) -> Decimal:
@@ -345,10 +334,9 @@ class OpenApiGateway:
             Decimal(0),
         )
         equity = balance + sum(upnl.values(), Decimal(0))
-        self._open_positions = len(rec.position)
         now = self._clock_ns()
-        assert self._baseline is not None
-        base = self._baseline.observe(equity, now)
+        # Baselines (start capital, day start, peak) are owned by the portfolio, which
+        # overwrites these placeholders before anything is published (Wave 2 design).
         return AccountState(
             ts_ns=now,
             balance=balance,
@@ -356,9 +344,9 @@ class OpenApiGateway:
             margin_used=margin_used,
             free_margin=equity - margin_used,
             margin_level_pct=(equity / margin_used * 100) if margin_used > 0 else None,
-            start_capital=base.start_capital,
-            day_start_equity=base.day_start_equity,
-            peak_equity=base.peak_equity,
+            start_capital=equity,
+            day_start_equity=equity,
+            peak_equity=equity,
         )
 
     async def _unrealized(self) -> dict[int, Decimal]:
@@ -398,12 +386,6 @@ class OpenApiGateway:
             log.warning("account refresh failed: %r", e)
             return
         self._events.put_nowait(state)
-
-    async def _periodic_account(self) -> None:
-        while not self._closed:
-            await asyncio.sleep(self._account_refresh_s)
-            if self._open_positions > 0 and self._client.connected:
-                self._schedule_account_refresh()
 
     # ------------------------------------------------------------------ orders
     def _validate(self, intent: OrderIntent) -> Decimal:
@@ -557,7 +539,6 @@ class OpenApiGateway:
             if o.tradeData.symbolId == spec.symbol_id
             and (wo := mapper.working_order(o)) is not None
         ]
-        self._open_positions = len(positions)
         return positions, orders
 
     def history(self) -> HistoryDownloader:
