@@ -76,6 +76,7 @@ class BrokerSession:
         portfolio.expected_labels = order_manager.expected_labels
         portfolio.is_own_order = order_manager.orders.__contains__
         portfolio.intent_for = order_manager.intent_for
+        portfolio.deal_source = gateway.deals_since
         portfolio.on_unprotected = self._schedule_protect
         add_listener = getattr(gateway, "add_state_listener", None)
         if callable(add_listener):
@@ -104,6 +105,7 @@ class BrokerSession:
                 await t
         self._tasks = []
         await self._om.tasks.cancel_all()
+        await self._pf.tasks.cancel_all()
         with contextlib.suppress(Exception):
             await self._gw.close()
 
@@ -145,6 +147,9 @@ class BrokerSession:
         positions, working = await self._gw.reconcile()
         self._pf.apply_snapshot(positions, working)
         self._om.on_reconciled(positions, working)
+        for rep in await self._om.resolve_from_deals():  # ADR-017: outage-only trades
+            if self._om.on_report(rep):
+                self._pf.on_report(rep)
         self._pf.on_account(await self._gw.account_state())
         self.reconciles += 1
         log.info(

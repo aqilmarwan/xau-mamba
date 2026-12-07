@@ -286,13 +286,14 @@ async def test_watch_keeps_the_account_flat_while_killed(rig: Rig) -> None:
 
 async def test_rechecks_are_throttled(rig: Rig) -> None:
     h, ks = rig.h, rig.ks
+    ks._recheck_s = 3600.0  # one window for the whole test, however slow the machine is
     r0 = h.session.reconciles
     await ks.trigger("dd", "risk")
     await h.until(lambda: h.session.reconciles > r0)  # the kill's own post-kill reconcile
-    await asyncio.sleep(0.1)  # nothing else in flight
+    await h.until(lambda: not h.session._reconcile_wanted.is_set())
     before = sum(1 for _, n in h.broker.requests if n == "reconcile")
     for _ in range(50):  # a burst of level-triggered KILLs inside one throttle window
         await ks.trigger("dd", "risk")
-    await asyncio.sleep(0.1)
+    await h.until(lambda: ks._recheck_task is not None and ks._recheck_task.done())
     after = sum(1 for _, n in h.broker.requests if n == "reconcile")
     assert after - before == 1  # exactly one broker check for the whole burst

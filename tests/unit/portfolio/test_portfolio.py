@@ -80,7 +80,8 @@ async def test_sl_hit_publishes_closed_trade_with_costs(h: Harness) -> None:
     assert trade.exit <= D("2640.00")
     expected_gross = (trade.exit - entry) * D("0.01") * h.pf.spec.contract_size
     assert trade.pnl_gross == expected_gross
-    assert trade.costs == h.pf.spec.commission_per_lot_side * D("0.01") * 2
+    charged = sum(d.commission for d in h.broker.deals if d.position_id == trade.position_id)
+    assert trade.costs == charged  # exact, from the deal history (ADR-017 / X-5)
     assert trade.pnl_net == trade.pnl_gross - trade.costs
     assert h.om.orders[intent.client_order_id].state is OrderState.CLOSED
     assert h.pf.recent_closed_trades() == [trade]
@@ -175,3 +176,60 @@ async def test_account_stays_fresh_while_flat(tmp_path: Path) -> None:
         assert h.pf.positions == []
     finally:
         await h.close()
+
+
+# ------------------------------------------------------------- costs (X-5)
+
+
+async def test_split_fills_pay_the_minimum_per_deal(tmp_path: Path) -> None:
+    from tests.fakes.fake_broker import OrderScript
+    from tests.fakes.specs import xauusd_spec
+
+    spec = xauusd_spec().model_copy(update={"min_commission_per_side": D("0.50")})
+    h = await make_harness(tmp_path, spec=spec)
+    try:
+        h.broker.script_next(OrderScript(fills=(D("0.01"), D("0.01"))))
+        from engine.contracts import OrderType
+
+        i1 = make_intent(Side.BUY, OrderType.LIMIT, lots="0.02", limit_price="2649.00")
+        await h.om.submit(i1)
+        h.broker.tick("2648.80", "2649.00", dt_ms=100)
+        h.broker.tick("2648.80", "2649.00", dt_ms=100)
+        await h.until(lambda: h.om.orders[i1.client_order_id].filled_lots == D("0.02"))
+        await h.until(lambda: len(h.pf.positions) == 1)
+        h.broker.tick("2639.50", "2639.70", dt_ms=500)  # SL closes 0.02 in one deal
+        await h.until(lambda: any(isinstance(t, ClosedTrade) for t in h.of(Topic.TRADE_CLOSED)))
+        trade = next(t for t in h.of(Topic.TRADE_CLOSED) if isinstance(t, ClosedTrade))
+        assert trade.costs == D("1.50")  # 3 deals x the 0.50 minimum, not 2 x
+    finally:
+        await h.close()
+
+
+def test_trade_from_deals_signs_and_fallbacks() -> None:
+    from engine.contracts import Deal
+    from engine.portfolio.portfolio import trade_from_deals
+
+    est = ClosedTrade(
+        position_id=1, strategy_id="s", side=Side.BUY, lots=D("0.02"), entry=D("2650"),
+        exit=D("2640"), pnl_gross=D("-20"), costs=D("0.14"), pnl_net=D("-20.14"),
+        opened_ts_ns=1, closed_ts_ns=9,
+    )  # fmt: skip
+
+    def deal(i: int, closing: bool, lots: str, px: str, comm: str, **kw: object) -> Deal:
+        return Deal(
+            deal_id=i, order_id=i, position_id=1, label="x", side=Side.BUY, lots=D(lots),
+            price=D(px), ts_ns=i, commission=D(comm), closes_position=closing, **kw,  # type: ignore[arg-type]
+        )  # fmt: skip
+
+    deals = [
+        deal(2, False, "0.01", "2650.00", "-0.50"),
+        deal(3, False, "0.01", "2650.20", "-0.50"),
+        deal(5, True, "0.02", "2640.00", "-0.50", gross_pnl=D("-20.20"), swap=D("-0.30")),
+    ]
+    t = trade_from_deals(est, deals, 2)
+    assert t is not None
+    assert (t.entry, t.exit, t.pnl_gross) == (D("2650.10"), D("2640.00"), D("-20.20"))
+    assert t.costs == D("1.80")  # 3 x 0.50 commission + 0.30 swap, positive = charged
+    assert t.pnl_net == D("-22.00")
+    assert (t.opened_ts_ns, t.closed_ts_ns) == (2, 5)
+    assert trade_from_deals(est, deals[:2], 2) is None  # no closing deal: keep estimate

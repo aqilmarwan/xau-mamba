@@ -40,6 +40,7 @@ from engine.auth.tokens import TokenManager
 from engine.contracts import (
     AccountState,
     ConnectionState,
+    Deal,
     ExecutionReport,
     OrderIntent,
     OrderType,
@@ -60,7 +61,11 @@ from engine.transport.convert import (
     volume_from_lots,
 )
 from engine.transport.errors import NotConnected, OpenApiError, TradingNotPermitted
-from engine.transport.execution import ExecutionMapper, unrealized_by_position
+from engine.transport.execution import (
+    ExecutionMapper,
+    deal_to_contract,
+    unrealized_by_position,
+)
 from engine.transport.history import HistoryDownloader
 from engine.transport.proto import OpenApiCommonMessages_pb2 as common
 from engine.transport.proto import OpenApiMessages_pb2 as oa
@@ -71,6 +76,8 @@ log = logging.getLogger(__name__)
 
 TICK_QUEUE_SIZE: Final = 4096
 MAX_LABEL_LEN: Final = 100  # ProtoOANewOrderReq.label MaxLength
+_DEAL_WINDOW_MS: Final = 7 * 86_400_000  # ProtoOADealListReq: to - from <= 1 week
+_MAX_DEAL_PAGES: Final = 1000
 _FIRST_TICK_WAIT_S: Final = 5.0
 _ACCOUNT_EVENT_TYPES: Final = frozenset(
     {
@@ -126,6 +133,7 @@ class OpenApiGateway:
         self._session.attach(self._client)
         self._client.add_listener(self._on_message)
         self._spec: SymbolSpec | None = None
+        self._spec_lock = asyncio.Lock()
         self._extras: SymbolExtras | None = None
         self._mapper: ExecutionMapper | None = None
         self._money_digits = 2
@@ -182,12 +190,16 @@ class OpenApiGateway:
 
     # ------------------------------------------------------------------ symbol spec
     async def symbol_spec(self, name: str) -> SymbolSpec:
+        """Re-fetched from the server on EVERY call while connected (symbol, dynamic
+        leverage, commission, schedule, holidays), so a periodic caller sees broker changes.
+        While disconnected the last loaded spec is returned (NotConnected if none yet)."""
         if name.upper() != self._symbol.upper():
             raise ValueError(f"gateway is configured for {self._symbol}, not {name}")
-        if self._spec is None:
-            if not self._client.connected:
-                raise NotConnected("not connected")
-            await self._load_spec(self._client)
+        if self._client.connected:
+            async with self._spec_lock:
+                await self._load_spec(self._client)
+        elif self._spec is None:
+            raise NotConnected("not connected")
         assert self._spec is not None
         return self._spec
 
@@ -540,6 +552,49 @@ class OpenApiGateway:
             and (wo := mapper.working_order(o)) is not None
         ]
         return positions, orders
+
+    async def deals_since(self, ts_ns: int) -> list[Deal]:
+        """Filled deals of the configured symbol executed at or after ``ts_ns``, chronological
+        (ADR-017). ``ProtoOADealListReq`` is a historical request (5 req/s limiter): queried
+        in 1-week windows (server limit), paged on ``hasMore``, de-duplicated by deal id."""
+        spec, extras = self._spec_or_raise(), self._extras_or_raise()
+        acc = self._require_account()
+        now_ms = ns_to_ms(self._clock_ns())
+        found: dict[int, model.ProtoOADeal] = {}
+        lo_w = max(0, ns_to_ms(ts_ns))
+        windows: list[tuple[int, int]] = []
+        while lo_w <= now_ms:
+            hi_w = min(now_ms, lo_w + _DEAL_WINDOW_MS)
+            windows.append((lo_w, hi_w))
+            lo_w = hi_w + 1
+        pages = 0
+        while windows and pages < _MAX_DEAL_PAGES:
+            lo, hi = windows.pop()
+            pages += 1
+            res = await self._client.request(
+                oa.ProtoOADealListReq(ctidTraderAccountId=acc, fromTimestamp=lo, toTimestamp=hi)
+            )
+            assert isinstance(res, oa.ProtoOADealListRes)
+            new = [d for d in res.deal if int(d.dealId) not in found]
+            for d in res.deal:
+                found[int(d.dealId)] = d
+            if res.hasMore and new:
+                # Which end a truncated page returns is not documented: explore both sides
+                # of it (inclusive, de-duplicated by deal id). A side that brings nothing new
+                # stops, so this terminates.
+                stamps = [int(d.executionTimestamp) for d in res.deal]
+                windows.append((lo, min(stamps)))
+                windows.append((max(stamps), hi))
+        if windows:
+            log.error("deal history truncated after %d pages", pages)
+        deals = [
+            deal_to_contract(d, digits=spec.digits, lot_size=extras.lot_size)
+            for d in found.values()
+            if int(d.symbolId) == spec.symbol_id
+            and d.dealStatus in (model.FILLED, model.PARTIALLY_FILLED)
+            and int(d.executionTimestamp) >= ns_to_ms(ts_ns)
+        ]
+        return sorted(deals, key=lambda d: (d.ts_ns, d.deal_id))
 
     def history(self) -> HistoryDownloader:
         """Historical ticks/trendbars for the configured symbol (5 req/s limiter applies)."""

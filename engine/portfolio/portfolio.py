@@ -19,10 +19,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Final
@@ -32,6 +33,7 @@ from engine.bus import Bus
 from engine.contracts import (
     AccountState,
     ClosedTrade,
+    Deal,
     ExecutionReport,
     OrderIntent,
     OrderState,
@@ -44,11 +46,13 @@ from engine.contracts import (
     Topic,
     WorkingOrder,
 )
+from engine.ops.tasks import TaskSet
 from engine.portfolio.baseline import EquityBaseline
 
 log = logging.getLogger(__name__)
 
 _RECENT_TRADES: Final = 1000
+_DEAL_LOOKBACK_NS: Final = 60 * 1_000_000_000
 
 
 @dataclass(slots=True)
@@ -58,6 +62,51 @@ class _Book:
     position: Position
     closes: list[tuple[Decimal, Decimal]] = field(default_factory=list)  # (lots, price)
     original_lots: Decimal = Decimal(0)
+    open_deals: list[Decimal] = field(default_factory=list)  # lots per opening deal
+
+    def record_open(self, cumulative: Decimal) -> None:
+        inc = cumulative - sum(self.open_deals, Decimal(0))
+        if inc > 0:
+            self.open_deals.append(inc)
+
+
+def _vwap(deals: list[Deal]) -> Decimal:
+    lots = sum((d.lots for d in deals), Decimal(0))
+    return sum((d.lots * d.price for d in deals), Decimal(0)) / lots
+
+
+def trade_from_deals(estimate: ClosedTrade, deals: list[Deal], digits: int) -> ClosedTrade | None:
+    """The exact ClosedTrade of one position from its deals (ADR-017, X-5): broker gross P&L,
+    commission of every deal and swap. ``Deal`` money is negative when charged; ``costs`` is
+    positive when charged. None if the history has no closing deal for the position."""
+    opening = [d for d in deals if not d.closes_position]
+    closing = [d for d in deals if d.closes_position]
+    if not closing:
+        return None
+    lots = sum((d.lots for d in closing), Decimal(0))
+    q = Decimal(1).scaleb(-digits)
+    entry = _vwap(opening).quantize(q) if opening else estimate.entry
+    exit_px = _vwap(closing).quantize(q)
+    if all(d.gross_pnl is not None for d in closing):
+        gross = sum((d.gross_pnl or Decimal(0) for d in closing), Decimal(0))
+    else:
+        gross = estimate.pnl_gross
+    costs = -(
+        sum((d.commission for d in deals), Decimal(0))
+        + sum((d.swap or Decimal(0) for d in closing), Decimal(0))
+    )
+    return estimate.model_copy(
+        update={
+            "lots": lots,
+            "entry": entry,
+            "exit": exit_px,
+            "pnl_gross": gross,
+            "costs": costs,
+            "pnl_net": gross - costs,
+            "opened_ts_ns": min((d.ts_ns for d in opening), default=estimate.opened_ts_ns),
+            "closed_ts_ns": max(d.ts_ns for d in closing),
+        }
+    )
 
 
 class Portfolio:
@@ -90,6 +139,9 @@ class Portfolio:
         self.on_unprotected: Callable[[Position], object] = lambda _p: None
         self.is_own_order: Callable[[UUID], bool] = lambda _coid: True
         self.intent_for: Callable[[UUID], OrderIntent | None] = lambda _coid: None
+        self.deal_source: Callable[[int], Awaitable[list[Deal]]] | None = None
+        self._deal_timeout_s = 10.0
+        self.tasks = TaskSet("portfolio")
 
     # ------------------------------------------------------------------ views
     @property
@@ -227,6 +279,7 @@ class Portfolio:
         book = self._books.get(pid)
         if book is not None:
             book.original_lots = max(book.original_lots, rep.filled_lots)
+            book.record_open(rep.filled_lots)
             return
         provisional = Position(
             position_id=pid,
@@ -241,6 +294,7 @@ class Portfolio:
             label=intent.label,
         )
         self._books[pid] = _Book(provisional, original_lots=rep.filled_lots)
+        self._books[pid].record_open(rep.filled_lots)
 
     def _is_closing_fill(self, rep: ExecutionReport, book: _Book) -> bool:
         """A fill on a position we already hold, reported on a client_order_id that is not
@@ -261,16 +315,31 @@ class Portfolio:
         if book is None:
             log.warning("CLOSED for position %s never seen in a snapshot: no ClosedTrade", pid)
             return
+        estimate = self._estimated_trade(rep, pid, book)
+        self._publish_positions()
+        if estimate is None:
+            return
+        if self.deal_source is None:
+            self._publish_trade(estimate)
+        else:
+            self.tasks.spawn(self._exact_trade(estimate), name=f"closed-trade-{pid}")
+
+    def _estimated_trade(self, rep: ExecutionReport, pid: int, book: _Book) -> ClosedTrade | None:
+        """From reports and the spec. Commission is charged per DEAL with the minimum
+        (review X-5); swap is unknown here (0)."""
         exit_price = rep.fill_price or book.position.entry_price
         closes = [*book.closes, (rep.filled_lots, exit_price)]
         lots = sum((c[0] for c in closes), Decimal(0))
         if lots <= 0:
-            return
+            return None
         vwap = sum((c[0] * c[1] for c in closes), Decimal(0)) / lots
         p = book.position
         gross = (vwap - p.entry_price) * p.side.sign * lots * self.spec.contract_size
-        costs = self._commission(lots) * 2
-        trade = ClosedTrade(
+        opens = book.open_deals or [book.original_lots or lots]
+        costs = sum((self._commission(x) for x in opens), Decimal(0)) + sum(
+            (self._commission(c[0]) for c in closes), Decimal(0)
+        )
+        return ClosedTrade(
             position_id=pid,
             strategy_id=p.strategy_id,
             side=p.side,
@@ -283,9 +352,30 @@ class Portfolio:
             opened_ts_ns=p.opened_ts_ns,
             closed_ts_ns=rep.ts_ns,
         )
+
+    async def _exact_trade(self, estimate: ClosedTrade) -> None:
+        """Replace the estimate with the broker's deals (real commission, swap, gross P&L);
+        publish the estimate if the history is unavailable. Exactly one publication."""
+        trade = estimate
+        try:
+            assert self.deal_source is not None
+            async with asyncio.timeout(self._deal_timeout_s):
+                deals = await self.deal_source(max(0, estimate.opened_ts_ns - _DEAL_LOOKBACK_NS))
+            mine = [d for d in deals if d.position_id == estimate.position_id]
+            exact = trade_from_deals(estimate, mine, self.spec.digits)
+            if exact is not None:
+                trade = exact
+        except Exception as e:  # history is a refinement; never lose the trade over it
+            log.warning(
+                "deal history for position %s unavailable (%r): using estimate",
+                estimate.position_id,
+                e,
+            )
+        self._publish_trade(trade)
+
+    def _publish_trade(self, trade: ClosedTrade) -> None:
         self._trades.append(trade)
         self._bus.publish(Topic.TRADE_CLOSED, trade)
-        self._publish_positions()
 
     def _commission(self, lots: Decimal) -> Decimal:
         per_side = self.spec.commission_per_lot_side * lots

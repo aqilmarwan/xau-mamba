@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from engine.contracts import LeverageTier, SessionInterval, SymbolSpec
+from engine.contracts import ClosedWindow, LeverageTier, SessionInterval, SymbolSpec
 from engine.transport.convert import lots_from_volume
 from engine.transport.proto import OpenApiModelMessages_pb2 as model
 
@@ -153,6 +153,58 @@ def _utc_week_seconds(t: dt.datetime) -> int:
     return days_since_sunday * 86_400 + t.hour * 3600 + t.minute * 60 + t.second
 
 
+HOLIDAY_HORIZON_DAYS: Final = 366
+
+
+def holiday_windows(
+    holidays: list[model.ProtoOAHoliday],
+    now: dt.datetime,
+    horizon_days: int = HOLIDAY_HORIZON_DAYS,
+) -> list[ClosedWindow]:
+    """Open API holidays -> absolute UTC windows (ADR-016) overlapping [now, now + horizon].
+
+    ``holidayDate`` is days since 1970-01-01 (the holiday's own calendar date).
+    ``startSecond``/``endSecond`` are wall-clock seconds from 00:00 of that date in the
+    holiday's ``scheduleTimeZone``, so an early close "at 17:00" stays 17:00 local across DST.
+    Missing start/end means the whole day. Recurring holidays repeat every year on the same
+    month/day (a 29 February holiday only in leap years).
+    """
+    end_horizon = now + dt.timedelta(days=horizon_days)
+    out: dict[tuple[str, int, int], ClosedWindow] = {}
+    for h in holidays:
+        try:
+            tz = ZoneInfo(h.scheduleTimeZone or "UTC")
+        except ZoneInfoNotFoundError:
+            raise SpecError(f"unknown holiday time zone {h.scheduleTimeZone!r}") from None
+        base = dt.date(1970, 1, 1) + dt.timedelta(days=int(h.holidayDate))
+        start_s = int(h.startSecond) if h.HasField("startSecond") else 0
+        end_s = int(h.endSecond) if h.HasField("endSecond") else 86_400
+        if end_s <= start_s:
+            raise SpecError(f"holiday {h.name!r} ends before it starts")
+        if h.isRecurring:
+            dates = []
+            for year in range(now.year - 1, end_horizon.year + 1):
+                try:
+                    dates.append(base.replace(year=year))
+                except ValueError:  # 29 February in a non-leap year
+                    continue
+        else:
+            dates = [base]
+        for d in dates:
+            midnight = dt.datetime.combine(d, dt.time())
+            start = (midnight + dt.timedelta(seconds=start_s)).replace(tzinfo=tz).astimezone(dt.UTC)
+            end = (midnight + dt.timedelta(seconds=end_s)).replace(tzinfo=tz).astimezone(dt.UTC)
+            if end <= now or start >= end_horizon:
+                continue
+            w = ClosedWindow(
+                name=h.name,
+                start_ns=int(start.timestamp()) * 1_000_000_000,
+                end_ns=int(end.timestamp()) * 1_000_000_000,
+            )
+            out[(w.name, w.start_ns, w.end_ns)] = w
+    return sorted(out.values(), key=lambda w: (w.start_ns, w.end_ns))
+
+
 def build_symbol_spec(
     *,
     name: str,
@@ -187,6 +239,7 @@ def build_symbol_spec(
         ),
         fix_symbol_id=fix_symbol_id,
         min_commission_per_side=min_commission_per_side(sym, quote_asset),
+        holidays=holiday_windows(list(sym.holiday), now),
     )
     extras = SymbolExtras(
         lot_size=lot_size,

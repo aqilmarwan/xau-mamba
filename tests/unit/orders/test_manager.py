@@ -291,3 +291,46 @@ async def test_cancel_in_flight_entry_on_acknowledgement(h: Harness) -> None:
 
     await h.until(progressed)
     assert h.broker.working_orders_view() == []
+
+
+# ------------------------------------------------------------- deal-history resolution (ADR-017)
+
+
+async def test_trade_opened_and_closed_during_outage_is_resolved_from_deals(h: Harness) -> None:
+    from engine.contracts import ClosedTrade
+
+    h.broker.script_next(OrderScript(disconnect=DisconnectAt.AFTER_BROKER_SILENT))
+    i1 = make_intent(n=1, sl="2640.00", tp="2670.00")
+    assert await h.om.submit(i1) is SubmitResult.SENT
+    h.broker.tick("2639.50", "2639.70", dt_ms=500)  # SL hit while we are disconnected
+    h.broker.advance(2_500)
+    await h.om.check_timers()  # no ack -> outcome unknown -> reconcile + deals
+    order = h.om.orders[i1.client_order_id]
+    await h.until(lambda: order.state is OrderState.CLOSED)
+    assert order.error is None  # not LOST
+    await h.until(lambda: any(isinstance(t, ClosedTrade) for t in h.of(Topic.TRADE_CLOSED)))
+    trades = [t for t in h.of(Topic.TRADE_CLOSED) if isinstance(t, ClosedTrade)]
+    assert len(trades) == 1
+    assert trades[0].pnl_net < 0
+    assert h.broker.received_count[i1.client_order_id] == 1  # never re-sent
+    nxt = make_intent(n=2, sl="2630.00", tp="2650.00")  # valid around the new price
+    assert await h.om.submit(nxt) is SubmitResult.SENT  # unblocked
+
+
+async def test_refused_deal_history_falls_back_to_lost_rule(h: Harness) -> None:
+    from engine.transport.errors import OpenApiError
+
+    async def refuse(_ts: int) -> list[object]:
+        raise OpenApiError("ProtoOADealListReq", "CH_ACCESS_TOKEN_INVALID")
+
+    h.broker.deals_since = refuse  # type: ignore[assignment,method-assign]
+    h.broker.script_next(OrderScript(reject="X", reject_via=RejectVia.ORDER_ERROR_UNCORRELATED))
+    i1 = make_intent(n=1)
+    await h.om.submit(i1)
+    h.broker.advance(2_500)
+    await h.om.check_timers()
+    order = h.om.orders[i1.client_order_id]
+    await h.until(lambda: order.missed_reconciles >= 1)
+    h.broker.advance(1_500)
+    await h.until(lambda: order.state is OrderState.REJECTED)
+    assert order.error == "LOST_AFTER_RECONCILE"

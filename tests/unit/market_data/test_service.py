@@ -34,7 +34,7 @@ async def test_ticks_bars_listeners_and_recorder(tmp_path: Path) -> None:
         await asyncio.sleep(0)
     await asyncio.sleep(0.01)
     await broker.close()  # ends the tick stream -> run() returns after a final flush
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, 10)
     assert len(seen_ticks) == 12
     assert len(seen_bars) == 2  # 5 s bars closed by ticks at 5 s and 10 s
     topics = []

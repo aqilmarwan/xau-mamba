@@ -12,6 +12,7 @@ from engine.transport.spec import (
     SpecError,
     build_symbol_spec,
     commission_per_lot_side,
+    holiday_windows,
     leverage_tiers,
     min_commission_per_side,
     weekly_schedule_utc,
@@ -218,3 +219,95 @@ def test_no_min_commission() -> None:
     sym.ClearField("preciseMinCommission")
     assert min_commission_per_side(sym, "USD") is None
     assert min_commission_per_side(xau_symbol(preciseMinCommission=0), "USD") is None
+
+
+# ---------------------------------------------------------------------- holidays (ADR-016)
+
+
+def holiday(
+    name: str,
+    day: dt.date,
+    *,
+    tz: str = "UTC",
+    recurring: bool = False,
+    start_s: int | None = None,
+    end_s: int | None = None,
+) -> model.ProtoOAHoliday:
+    h = model.ProtoOAHoliday(
+        holidayId=1,
+        name=name,
+        scheduleTimeZone=tz,
+        holidayDate=(day - dt.date(1970, 1, 1)).days,
+        isRecurring=recurring,
+    )
+    if start_s is not None:
+        h.startSecond = start_s
+    if end_s is not None:
+        h.endSecond = end_s
+    return h
+
+
+def utc_ns(*args: int) -> int:
+    return int(dt.datetime(*args, tzinfo=dt.UTC).timestamp()) * 10**9
+
+
+def test_recurring_holiday_covers_the_next_twelve_months() -> None:
+    xmas = holiday("Christmas", dt.date(2019, 12, 25), recurring=True)
+    ws = holiday_windows([xmas], WED)  # now = 2026-12-09, horizon to 2027-12-10
+    assert [(w.start_ns, w.end_ns) for w in ws] == [(utc_ns(2026, 12, 25), utc_ns(2026, 12, 26))]
+    longer = holiday_windows([xmas], WED, horizon_days=400)  # repeats every year
+    assert [w.start_ns for w in longer] == [utc_ns(2026, 12, 25), utc_ns(2027, 12, 25)]
+
+
+def test_dst_timezone_holiday_uses_local_wall_clock() -> None:
+    july4 = holiday("Independence Day", dt.date(2027, 7, 4), tz="America/New_York")
+    thanks = holiday("Thanksgiving", dt.date(2027, 11, 25), tz="America/New_York")
+    (w1,) = holiday_windows([july4], WED)
+    (w2,) = holiday_windows([thanks], WED)
+    assert (w1.start_ns, w1.end_ns) == (utc_ns(2027, 7, 4, 4), utc_ns(2027, 7, 5, 4))  # EDT
+    assert (w2.start_ns, w2.end_ns) == (utc_ns(2027, 11, 25, 5), utc_ns(2027, 11, 26, 5))  # EST
+
+
+def test_early_close() -> None:
+    eve = holiday(
+        "Christmas Eve early close",
+        dt.date(2026, 12, 24),
+        tz="America/New_York",
+        start_s=13 * 3600,
+        end_s=86_400,
+    )
+    (w,) = holiday_windows([eve], WED)
+    assert (w.start_ns, w.end_ns) == (utc_ns(2026, 12, 24, 18), utc_ns(2026, 12, 25, 5))
+    assert w.name == "Christmas Eve early close"
+
+
+def test_past_and_far_holidays_excluded_and_leap_day() -> None:
+    past = holiday("old", dt.date(2025, 1, 1))
+    far = holiday("far", dt.date(2028, 6, 1))
+    leap = holiday("leap", dt.date(2024, 2, 29), recurring=True)
+    ws = holiday_windows([past, far, leap], WED)
+    assert ws == []  # 2027 has no 29 February; 2028 is beyond the horizon
+
+
+def test_ongoing_holiday_is_kept_and_bad_input_refused() -> None:
+    today = holiday("today", dt.date(2026, 12, 9))
+    assert [w.name for w in holiday_windows([today], WED)] == ["today"]
+    with pytest.raises(SpecError, match="ends before"):
+        holiday_windows([holiday("x", dt.date(2027, 1, 1), start_s=10, end_s=5)], WED)
+    with pytest.raises(SpecError, match="time zone"):
+        holiday_windows([holiday("x", dt.date(2027, 1, 1), tz="Nowhere/City")], WED)
+
+
+def test_spec_carries_holidays() -> None:
+    sym = xau_symbol()
+    sym.holiday.append(holiday("New Year", dt.date(2027, 1, 1), recurring=True))
+    spec, _ = build_symbol_spec(
+        name="XAUUSD",
+        sym=sym,
+        leverage=None,
+        account_leverage_in_cents=50_000,
+        quote_asset="USD",
+        ref_price=None,
+        now=WED,
+    )
+    assert [w.start_ns for w in spec.holidays] == [utc_ns(2027, 1, 1)]

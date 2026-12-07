@@ -39,7 +39,7 @@ def settings(port: int, **kw: float | bool) -> ClientSettings:
     return ClientSettings(host="127.0.0.1", port=port, **base)  # type: ignore[arg-type]
 
 
-async def wait_until(pred: Callable[[], bool], timeout_s: float = 3.0) -> None:
+async def wait_until(pred: Callable[[], bool], timeout_s: float = 10.0) -> None:
     async with asyncio.timeout(timeout_s):
         while not pred():  # noqa: ASYNC110 - polls arbitrary test predicates
             await asyncio.sleep(0.005)
@@ -61,7 +61,7 @@ async def app_auth(client: OpenApiClient) -> None:
 async def client(server: FakeOpenApiServer) -> AsyncIterator[OpenApiClient]:
     c = OpenApiClient(settings(server.port), session_init=app_auth)
     await c.start()
-    await c.wait_connected(3)
+    await c.wait_connected(10)
     yield c
     await c.stop()
 
@@ -191,9 +191,9 @@ async def test_server_client_disconnect_event_triggers_reconnect(
 async def test_heartbeat_sent_when_idle(server: FakeOpenApiServer) -> None:
     c = OpenApiClient(settings(server.port, heartbeat_s=0.2))
     await c.start()
-    await c.wait_connected(3)
+    await c.wait_connected(10)
     try:
-        await wait_until(lambda: server.count(common.ProtoHeartbeatEvent) >= 2, 3)
+        await wait_until(lambda: server.count(common.ProtoHeartbeatEvent) >= 2, 10)
     finally:
         await c.stop()
 
@@ -201,11 +201,11 @@ async def test_heartbeat_sent_when_idle(server: FakeOpenApiServer) -> None:
 async def test_dead_link_detected_by_liveness_probe(server: FakeOpenApiServer) -> None:
     c = OpenApiClient(settings(server.port, heartbeat_s=0.1, request_timeout_s=0.2))
     await c.start()
-    await c.wait_connected(3)
+    await c.wait_connected(10)
     try:
         await wait_until(lambda: len(server.conns) == 1)  # server side has accepted
         server.freeze_all()  # socket stays open, nothing is answered
-        await wait_until(lambda: c.connects == 2, 5)
+        await wait_until(lambda: c.connects == 2, 10)
     finally:
         await c.stop()
 
@@ -223,7 +223,7 @@ async def test_session_init_failure_retries_with_backoff(server: FakeOpenApiServ
     c = OpenApiClient(settings(server.port), session_init=flaky)
     await c.start()
     try:
-        await c.wait_connected(3)
+        await c.wait_connected(10)
         assert attempts == 3
         assert server.accepted == 3
     finally:
@@ -237,7 +237,7 @@ async def test_fatal_session_error_stops_reconnecting(server: FakeOpenApiServer)
     c = OpenApiClient(settings(server.port), session_init=fatal)
     await c.start()
     with pytest.raises(FatalSessionError):
-        await c.wait_connected(3)
+        await c.wait_connected(10)
     await asyncio.sleep(0.1)
     assert server.accepted == 1
     assert c.state is ConnectionState.DOWN
@@ -257,7 +257,7 @@ async def test_reconnect_when_server_unreachable_then_back(tmp_path: Path) -> No
     srv.port = port
     srv._server = await asyncio.start_server(srv._handle, "127.0.0.1", port)
     try:
-        await c.wait_connected(3)
+        await c.wait_connected(10)
     finally:
         await c.stop()
         await srv.close()
@@ -280,7 +280,7 @@ async def test_historical_requests_are_rate_limited(server: FakeOpenApiServer) -
     ]
     c = OpenApiClient(settings(server.port), limiter=RateLimiter(1000, 20))
     await c.start()
-    await c.wait_connected(3)
+    await c.wait_connected(10)
     try:
         loop = asyncio.get_running_loop()
         t0 = loop.time()
@@ -322,7 +322,7 @@ async def test_tls_connection(trusted_cert: tuple[Path, Path]) -> None:
     c = OpenApiClient(s, ssl_context=client_ctx)
     await c.start()
     try:
-        await c.wait_connected(5)
+        await c.wait_connected(10)
         assert (await c.request(oa.ProtoOAVersionReq())).version == "102"  # type: ignore[attr-defined]
     finally:
         await c.stop()

@@ -37,6 +37,7 @@ from uuid import UUID
 from engine.bus import Bus
 from engine.contracts import (
     BrokerGateway,
+    Deal,
     ExecutionReport,
     ExecutionRoute,
     LatencySample,
@@ -65,6 +66,12 @@ log = logging.getLogger(__name__)
 
 _DEDUPE_CAPACITY: Final = 20_000
 MAX_LABEL_LEN: Final = 100
+_DEAL_LOOKBACK_NS: Final = 60 * 1_000_000_000  # clock-skew margin for the deal query
+
+
+def _vwap(deals: Sequence[Deal]) -> Decimal:
+    lots = sum((d.lots for d in deals), Decimal(0))
+    return sum((d.lots * d.price for d in deals), Decimal(0)) / lots
 
 
 def make_label(strategy_id: str, client_order_id: UUID) -> str:
@@ -343,7 +350,6 @@ class OrderManager:
         by_label = {p.label: p for p in positions if p.label}
         live_positions = {p.position_id for p in positions}
         live_order_ids = {w.broker_order_id for w in working}
-        now = self._clock()
         for order in list(self.orders.values()):
             coid = order.intent.client_order_id
             if order.terminal:
@@ -376,16 +382,10 @@ class OrderManager:
                     # closed while we were not looking (lost CLOSED report)
                     order.state = OrderState.CLOSED
             elif order.outcome_unknown or (order.state is OrderState.SENT and not order.acked):
+                # Not visible as a working order or a labelled position. The deal history
+                # decides next (resolve_from_deals): it may have opened AND closed meanwhile.
                 order.missed_reconciles += 1
-                if order.missed_reconciles >= 2 and (
-                    order.send_ts_ns is None
-                    or now - order.send_ts_ns >= self.cfg.lost_grace_s * 1e9
-                ):
-                    order.outcome_unknown = False
-                    self._publish_local(order, OrderState.REJECTED, "LOST_AFTER_RECONCILE")
-                    log.critical("order %s not found at the broker: declared lost", coid)
-                else:
-                    self.request_reconcile(f"confirm unknown order {coid}")
+                self.request_reconcile(f"confirm unknown order {coid}")
             elif order.working and order.acked and order.broker_order_id not in live_order_ids:
                 # gone at the broker without a report reaching us
                 if order.has_fill:
@@ -399,6 +399,103 @@ class OrderManager:
         for pid in list(self._closing):
             if pid not in live_positions:
                 self._closing.pop(pid)
+
+    def _lost_candidates(self) -> list[ManagedOrder]:
+        return [
+            o
+            for o in self.orders.values()
+            if not o.terminal
+            and (o.outcome_unknown or (o.state is OrderState.SENT and not o.acked))
+            and o.missed_reconciles >= 1
+        ]
+
+    def _may_declare_lost(self, order: ManagedOrder) -> bool:
+        return order.missed_reconciles >= 2 and (
+            order.send_ts_ns is None
+            or self._clock() - order.send_ts_ns >= self.cfg.lost_grace_s * 1e9
+        )
+
+    def _declare_lost(self, order: ManagedOrder, why: str) -> None:
+        order.outcome_unknown = False
+        self._publish_local(order, OrderState.REJECTED, "LOST_AFTER_RECONCILE")
+        log.critical("order %s declared lost: %s", order.intent.client_order_id, why)
+
+    async def resolve_from_deals(self) -> list[ExecutionReport]:
+        """Resolve unknown-outcome orders that a reconcile could not see, from the broker's
+        deal history (ADR-017, review X-1). Returns synthetic reports to feed through the
+        normal path (``on_report`` then the portfolio): FILLED for an opening deal carrying
+        the order's label, and CLOSED when closing deals fully closed that position, which
+        lets the portfolio publish the ClosedTrade of a trade that lived only during an
+        outage. Exec ids reuse ``oa:deal:{dealId}``, so late real reports are de-duplicated.
+        An order is declared LOST only when neither reconciles nor deals show it."""
+        candidates = self._lost_candidates()
+        if not candidates:
+            return []
+        since = min((o.send_ts_ns or self._clock()) for o in candidates) - _DEAL_LOOKBACK_NS
+        try:
+            deals = await self._gw.deals_since(max(0, since))
+        except OpenApiError as e:
+            # The broker refused the history: fall back to "two traceless reconciles".
+            log.error("deal history refused (%s): resolving by reconcile only", e.error_code)
+            for o in candidates:
+                if self._may_declare_lost(o):
+                    self._declare_lost(o, "no order/position; deal history unavailable")
+            return []
+        except BrokerError as e:
+            self.on_connection_error(e)
+            return []
+        reports: list[ExecutionReport] = []
+        for o in candidates:
+            opening = [d for d in deals if d.label == o.intent.label and not d.closes_position]
+            if not opening:
+                if self._may_declare_lost(o):
+                    self._declare_lost(o, "no order, no position and no deal")
+                continue
+            pid = opening[0].position_id
+            lots = sum((d.lots for d in opening), Decimal(0))
+            coid = o.intent.client_order_id
+            reports.append(
+                ExecutionReport(
+                    client_order_id=coid,
+                    broker_order_id=opening[0].order_id,
+                    position_id=pid,
+                    state=OrderState.FILLED,
+                    filled_lots=lots,
+                    fill_price=_vwap(opening),
+                    ts_ns=opening[-1].ts_ns,
+                    send_ts_ns=o.send_ts_ns,
+                    ack_latency_ms=None,
+                    error=None,
+                    route=ExecutionRoute.OPENAPI,
+                    exec_id=f"oa:deal:{opening[0].deal_id}",
+                )
+            )
+            closing = [d for d in deals if d.position_id == pid and d.closes_position]
+            if closing and sum((d.lots for d in closing), Decimal(0)) >= lots:
+                last = closing[-1]
+                reports.append(
+                    ExecutionReport(
+                        client_order_id=coid,
+                        broker_order_id=last.order_id,
+                        position_id=pid,
+                        state=OrderState.CLOSED,
+                        filled_lots=last.lots,
+                        fill_price=last.price,
+                        ts_ns=last.ts_ns,
+                        send_ts_ns=None,
+                        ack_latency_ms=None,
+                        error=None,
+                        route=ExecutionRoute.OPENAPI,
+                        exec_id=f"oa:deal:{last.deal_id}",
+                    )
+                )
+            closed = bool(reports) and reports[-1].state is OrderState.CLOSED
+            log.warning(
+                "order %s resolved from deal history: %s",
+                coid,
+                "opened and closed during the outage" if closed else "filled",
+            )
+        return reports
 
     # ------------------------------------------------------------------ actions
     async def execute(self, action: RiskAction) -> None:

@@ -26,6 +26,7 @@ from typing import Final
 from uuid import UUID
 
 from engine.contracts import (
+    Deal,
     ExecutionReport,
     ExecutionRoute,
     OrderState,
@@ -330,6 +331,27 @@ class ExecutionMapper:
             state=OrderState.PARTIALLY_FILLED if executed > 0 else OrderState.ACCEPTED,
             ts_ns=ms_to_ns(ts_ms),
         )
+
+
+def deal_to_contract(d: model.ProtoOADeal, *, digits: int, lot_size: int) -> Deal:
+    """ProtoOADeal -> ``Deal`` (ADR-017). Money keeps the broker's sign (negative = charged)."""
+    md = int(d.moneyDigits) if d.HasField("moneyDigits") else 2
+    detail = d.closePositionDetail if d.HasField("closePositionDetail") else None
+    dmd = int(detail.moneyDigits) if detail is not None and detail.HasField("moneyDigits") else md
+    return Deal(
+        deal_id=int(d.dealId),
+        order_id=int(d.orderId),
+        position_id=int(d.positionId),
+        label=d.label or None,
+        side=side_of(d.tradeSide),
+        lots=lots_from_volume(int(d.filledVolume), lot_size),
+        price=price_from_double(d.executionPrice, digits),
+        ts_ns=ms_to_ns(int(d.executionTimestamp)),
+        commission=money(int(d.commission), md) if d.HasField("commission") else Decimal(0),
+        closes_position=detail is not None,
+        gross_pnl=money(int(detail.grossProfit), dmd) if detail is not None else None,
+        swap=money(int(detail.swap), dmd) if detail is not None else None,
+    )
 
 
 def unrealized_by_position(res: oa.ProtoOAGetPositionUnrealizedPnLRes) -> dict[int, Decimal]:

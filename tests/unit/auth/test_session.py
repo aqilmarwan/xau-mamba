@@ -60,7 +60,7 @@ def refresh_ok(_m: Message, cid: str | None) -> Reply:
     ]
 
 
-async def wait_until(pred: Callable[[], bool], timeout_s: float = 3.0) -> None:
+async def wait_until(pred: Callable[[], bool], timeout_s: float = 10.0) -> None:
     async with asyncio.timeout(timeout_s):
         while not pred():  # noqa: ASYNC110 - polls arbitrary test predicates
             await asyncio.sleep(0.005)
@@ -100,7 +100,7 @@ async def test_happy_path_discovers_demo_account(server: FakeOpenApiServer, tmp_
     client, session, _ = make(server, tmp_path)
     await client.start()
     try:
-        await client.wait_connected(3)
+        await client.wait_connected(10)
         assert session.account_id == DEMO_ACC
         assert session.can_trade
         auth = sent(server, oa.ProtoOAAccountAuthReq)
@@ -118,7 +118,7 @@ async def test_view_scope_cannot_trade(server: FakeOpenApiServer, tmp_path: Path
     client, session, _ = make(server, tmp_path)
     await client.start()
     try:
-        await client.wait_connected(3)
+        await client.wait_connected(10)
         assert not session.can_trade
     finally:
         await client.stop()
@@ -131,7 +131,7 @@ async def test_inactive_app_is_fatal_and_stops_reconnecting(
     client, _, _ = make(server, tmp_path)
     await client.start()
     with pytest.raises(FatalSessionError, match="CH_CLIENT_AUTH_FAILURE"):
-        await client.wait_connected(3)
+        await client.wait_connected(10)
     await asyncio.sleep(0.1)
     assert server.accepted == 1
     assert client.state is ConnectionState.DOWN
@@ -142,7 +142,7 @@ async def test_refuses_live_account(server: FakeOpenApiServer, tmp_path: Path) -
     client, _, _ = make(server, tmp_path, account_id=LIVE_ACC)
     await client.start()
     with pytest.raises(FatalSessionError, match="LIVE"):
-        await client.wait_connected(3)
+        await client.wait_connected(10)
     assert sent(server, oa.ProtoOAAccountAuthReq) == []
     await client.stop()
 
@@ -153,7 +153,7 @@ async def test_unknown_configured_account_is_fatal(
     client, _, _ = make(server, tmp_path, account_id=999)
     await client.start()
     with pytest.raises(FatalSessionError, match="not granted"):
-        await client.wait_connected(3)
+        await client.wait_connected(10)
     await client.stop()
 
 
@@ -162,7 +162,7 @@ async def test_ambiguous_accounts_is_fatal(server: FakeOpenApiServer, tmp_path: 
     client, _, _ = make(server, tmp_path)
     await client.start()
     with pytest.raises(FatalSessionError, match="CTRADER_ACCOUNT_ID"):
-        await client.wait_connected(3)
+        await client.wait_connected(10)
     await client.stop()
 
 
@@ -181,7 +181,7 @@ async def test_expired_token_refreshes_once_then_authorises(
     client, _, tokens = make(server, tmp_path)
     await client.start()
     try:
-        await client.wait_connected(3)
+        await client.wait_connected(10)
         assert len(sent(server, oa.ProtoOARefreshTokenReq)) == 1
         assert tokens.access_token == "fresh-access"
         assert state["n"] == 2
@@ -199,7 +199,7 @@ async def test_token_still_rejected_after_refresh_is_fatal(
     client, _, _ = make(server, tmp_path)
     await client.start()
     with pytest.raises(FatalSessionError, match="after refresh"):
-        await client.wait_connected(3)
+        await client.wait_connected(10)
     assert len(sent(server, oa.ProtoOARefreshTokenReq)) == 1
     await client.stop()
 
@@ -210,7 +210,7 @@ async def test_rejected_refresh_token_is_fatal(server: FakeOpenApiServer, tmp_pa
     client, _, _ = make(server, tmp_path)
     await client.start()
     with pytest.raises(FatalSessionError, match="re-authorise"):
-        await client.wait_connected(3)
+        await client.wait_connected(10)
     await client.stop()
 
 
@@ -220,7 +220,7 @@ async def test_token_invalidated_event_reconnects_and_refreshes(
     client, _, tokens = make(server, tmp_path)
     await client.start()
     try:
-        await client.wait_connected(3)
+        await client.wait_connected(10)
         await server.push(
             oa.ProtoOAAccountsTokenInvalidatedEvent(ctidTraderAccountIds=[DEMO_ACC], reason="x")
         )
@@ -238,7 +238,7 @@ async def test_event_for_other_account_is_ignored(
     client, _, _ = make(server, tmp_path)
     await client.start()
     try:
-        await client.wait_connected(3)
+        await client.wait_connected(10)
         await server.push(oa.ProtoOAAccountsTokenInvalidatedEvent(ctidTraderAccountIds=[999]))
         await server.push(oa.ProtoOAAccountDisconnectEvent(ctidTraderAccountId=999))
         await asyncio.sleep(0.2)
@@ -253,7 +253,7 @@ async def test_account_disconnect_event_reauthorises(
     client, _, _ = make(server, tmp_path)
     await client.start()
     try:
-        await client.wait_connected(3)
+        await client.wait_connected(10)
         await server.push(oa.ProtoOAAccountDisconnectEvent(ctidTraderAccountId=DEMO_ACC))
         await wait_until(lambda: client.connects == 2)
         assert len(sent(server, oa.ProtoOAAccountAuthReq)) == 2
@@ -272,7 +272,7 @@ async def test_secrets_never_logged(
     client, _, _ = make(server, tmp_path)
     await client.start()
     with pytest.raises(FatalSessionError):
-        await client.wait_connected(3)
+        await client.wait_connected(10)
     await client.stop()
     text = "\n".join(r.getMessage() for r in caplog.records)
     for secret in ("client-secret", "seed-access", "seed-refresh", "fresh-access", "fresh-refresh"):

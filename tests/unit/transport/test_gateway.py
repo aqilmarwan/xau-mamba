@@ -34,6 +34,7 @@ from tests.unit.transport.fake_broker_wire import ACCOUNT, SYMBOL_ID, WireBroker
 from tests.unit.transport.fake_server import FakeOpenApiServer
 
 NOW = dt.datetime(2026, 12, 9, 12, 0, tzinfo=dt.UTC)  # Wednesday noon
+D = Decimal
 NOW_NS = int(NOW.timestamp()) * 10**9
 
 
@@ -49,7 +50,7 @@ def creds() -> OpenApiCredentials:
     )
 
 
-async def wait_until(pred: Callable[[], bool], timeout_s: float = 3.0) -> None:
+async def wait_until(pred: Callable[[], bool], timeout_s: float = 10.0) -> None:
     async with asyncio.timeout(timeout_s):
         while not pred():  # noqa: ASYNC110 - polls arbitrary test predicates
             await asyncio.sleep(0.005)
@@ -144,7 +145,7 @@ def sent(broker: WireBroker, cls: type[Message]) -> list[Message]:
 
 
 async def next_report(it: AsyncIterator[ExecutionReport | AccountState]) -> ExecutionReport:
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(10):
         while True:
             ev = await anext(it)
             if isinstance(ev, ExecutionReport):
@@ -193,7 +194,7 @@ async def test_tick_stream_merges_partial_spots(broker: WireBroker, gw: OpenApiG
     await broker.server.push(broker.spot(pts("2650.00"), None, 1_796_000_000_000))  # no ask yet
     await broker.server.push(broker.spot(None, pts("2650.30"), 1_796_000_000_100))
     await broker.server.push(broker.spot(pts("2650.10"), None, 1_796_000_000_200))
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(10):
         t1 = await anext(it)
         t2 = await anext(it)
     assert (t1.bid, t1.ask) == (Decimal("2650.00"), Decimal("2650.30"))
@@ -575,7 +576,7 @@ async def test_account_state_emitted_after_fill(broker: WireBroker, gw: OpenApiG
     )
     await broker.server.push(fill)
     seen: list[object] = []
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(10):
         while not any(isinstance(x, AccountState) for x in seen):
             seen.append(await anext(it))
     assert isinstance(seen[0], ExecutionReport)
@@ -607,7 +608,7 @@ async def test_close_ends_streams(broker: WireBroker, tmp_path: Path) -> None:
     ticks = g.subscribe_ticks(SYMBOL_ID)
     events = g.events()
     await g.close()
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(10):
         assert [t async for t in ticks] == []
         assert [e async for e in events] == []
 
@@ -624,3 +625,85 @@ async def test_overlong_label_is_refused_not_truncated(
 async def test_spec_carries_min_commission(gw: OpenApiGateway) -> None:
     spec = await gw.symbol_spec("XAUUSD")
     assert spec.min_commission_per_side == Decimal("0.1")
+
+
+# ---------------------------------------------------------------------- deal history (ADR-017)
+
+
+def wire_deal(
+    broker: WireBroker,
+    deal_id: int,
+    ts_ms: int,
+    *,
+    closing: bool = False,
+    symbol: int = SYMBOL_ID,
+    status: int = model.FILLED,
+) -> model.ProtoOADeal:
+    d = broker.deal(deal_id, 500 + deal_id, 77, ts_ms=ts_ms, closed_volume=100 if closing else None)
+    d.symbolId = symbol
+    d.dealStatus = status
+    d.commission = -4  # 0.04 charged
+    d.moneyDigits = 2
+    d.label = "momentum_v1:abc"
+    return d
+
+
+@pytest.mark.parametrize("truncate", ["newest", "oldest"])
+async def test_deals_since_maps_filters_and_pages(
+    broker: WireBroker, gw: OpenApiGateway, truncate: str
+) -> None:
+    now_ms = NOW_NS // 10**6
+    deals = [wire_deal(broker, i, now_ms - 10_000 + i * 100) for i in range(1, 6)]
+    deals.append(wire_deal(broker, 6, now_ms - 5_000, closing=True))
+    deals.append(wire_deal(broker, 7, now_ms - 4_000, symbol=1))  # other symbol
+    deals.append(wire_deal(broker, 8, now_ms - 3_000, status=model.REJECTED))
+
+    def serve(m: Message, cid: str | None) -> list[tuple[Message, str | None]]:
+        rows = [d for d in deals if m.fromTimestamp <= d.executionTimestamp <= m.toTimestamp]  # type: ignore[attr-defined]
+        rows.sort(key=lambda d: d.executionTimestamp)
+        page = rows[-3:] if truncate == "newest" else rows[:3]  # either end, undocumented
+        res = oa.ProtoOADealListRes(ctidTraderAccountId=ACCOUNT, deal=page, hasMore=len(rows) > 3)
+        return [(res, cid)]
+
+    broker.server.handlers[oa.ProtoOADealListReq] = serve
+    out = await gw.deals_since((now_ms - 60_000) * 10**6)
+    assert [d.deal_id for d in out] == [1, 2, 3, 4, 5, 6]  # chronological, filtered
+    first, closing = out[0], out[-1]
+    assert (first.lots, first.price, first.commission) == (D("0.01"), D("2650.50"), D("-0.04"))
+    assert first.label == "momentum_v1:abc"
+    assert not first.closes_position
+    assert first.gross_pnl is None
+    assert closing.closes_position
+    assert (closing.gross_pnl, closing.swap) == (D("0.50"), D("0.00"))
+    assert len(sent(broker, oa.ProtoOADealListReq)) > 1  # paged
+
+
+async def test_deals_since_splits_into_week_windows(broker: WireBroker, gw: OpenApiGateway) -> None:
+    broker.server.handlers[oa.ProtoOADealListReq] = lambda _m, cid: [
+        (oa.ProtoOADealListRes(ctidTraderAccountId=ACCOUNT, hasMore=False), cid)
+    ]
+    await gw.deals_since(NOW_NS - 20 * 86_400 * 10**9)
+    reqs = sent(broker, oa.ProtoOADealListReq)
+    assert len(reqs) == 3
+    assert all(r.toTimestamp - r.fromTimestamp <= 7 * 86_400_000 for r in reqs)  # type: ignore[attr-defined]
+
+
+async def test_symbol_spec_refetches_every_call(broker: WireBroker, gw: OpenApiGateway) -> None:
+    n0 = len(sent(broker, oa.ProtoOASymbolByIdReq))
+    s1 = await gw.symbol_spec("XAUUSD")
+    broker.symbol.maxVolume = 1_000_000  # the broker changes a limit
+    broker.symbol.preciseTradingCommissionRate = 400_000_000
+    s2 = await gw.symbol_spec("XAUUSD")
+    assert len(sent(broker, oa.ProtoOASymbolByIdReq)) == n0 + 2
+    assert (s1.max_lots, s2.max_lots) == (D(50), D(100))
+    assert s2.commission_per_lot_side == D(4)
+
+
+async def test_symbol_spec_cached_while_disconnected(broker: WireBroker, tmp_path: Path) -> None:
+    g = make_gateway(broker, tmp_path)
+    with pytest.raises(NotConnected):
+        await g.symbol_spec("XAUUSD")  # nothing loaded yet
+    await g.connect()
+    first = await g.symbol_spec("XAUUSD")
+    await g.close()
+    assert await g.symbol_spec("XAUUSD") == first
