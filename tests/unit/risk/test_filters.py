@@ -371,3 +371,19 @@ def test_mid_session_weekdays_pass_all_filters(days: int) -> None:
     t = ts(2026, 12, 7, 12) + days * DAY  # Mon..Thu noon
     assert not blocked(WINTER, t)
     assert check_weekend(WINTER, t, 30).passed
+
+
+def test_trading_day_start_is_previous_reopen_after_daily_break() -> None:
+    from engine.risk.filters import trading_day_start_ns
+
+    assert trading_day_start_ns(WINTER, NOW) == ts(2026, 12, 8, 23)  # Tue 23:00 reopen
+    assert trading_day_start_ns(SUMMER, NOW) == ts(2026, 12, 8, 22)
+    assert trading_day_start_ns(WINTER, ts(2026, 12, 9, 23)) == ts(2026, 12, 9, 23)
+    # Monday morning belongs to the day that opened Sunday 23:00
+    assert trading_day_start_ns(WINTER, ts(2026, 12, 7, 3)) == ts(2026, 12, 6, 23)
+    # consistent with the lock release: the next day starts where the current one ends
+    assert next_trading_day_start_ns(WINTER, NOW) == trading_day_start_ns(
+        WINTER, ts(2026, 12, 9, 23)
+    )
+    full = [SessionInterval(start_s=0, end_s=WEEK_S)]
+    assert trading_day_start_ns(full, NOW) == ts(2026, 12, 9)

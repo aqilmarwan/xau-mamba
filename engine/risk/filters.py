@@ -51,6 +51,7 @@ __all__ = [
     "news_event_ns",
     "next_trading_day_start_ns",
     "open_intervals",
+    "trading_day_start_ns",
     "week_start_ns",
     "weekend_gap",
 ]
@@ -152,6 +153,19 @@ def next_trading_day_start_ns(schedule: Sequence[SessionInterval], t_ns: int) ->
     return (t_ns // NS_PER_DAY + 1) * NS_PER_DAY
 
 
+def trading_day_start_ns(schedule: Sequence[SessionInterval], t_ns: int) -> int:
+    """Start of the trading day containing ``t_ns``: the latest market reopen at or before
+    ``t_ns`` that follows a closed period of at least ``MIN_DAY_BREAK_S``; 00:00 UTC of
+    ``t_ns`` when the schedule has no such period. Use it for ``day_start_equity`` and
+    ``closed_trades_today`` so they share the boundary that releases the daily-loss lock."""
+    gaps = [g for g in closed_gaps(schedule) if g.length_s >= MIN_DAY_BREAK_S]
+    if gaps and not (len(gaps) == 1 and gaps[0].length_s >= WEEK_S):
+        ends = [end for _, end, _ in _occurrences(gaps, t_ns, (-2, -1, 0, 1)) if end <= t_ns]
+        if ends:
+            return max(ends)
+    return (t_ns // NS_PER_DAY) * NS_PER_DAY
+
+
 # --------------------------------------------------------------------------- checks
 
 
@@ -187,9 +201,12 @@ def in_break_flatten_window(
 ) -> Gap | None:
     """The closed period starting within ``buffer`` after ``now`` (flatten-before-break)."""
     buf = buffer_minutes * NS_PER_MIN
-    if buf <= 0:
+    gaps = [
+        g for g in closed_gaps(schedule) if g.length_s < WEEK_S
+    ]  # "never open": nothing to flatten for
+    if buf <= 0 or not gaps:
         return None
-    for start, _end, g in _occurrences(closed_gaps(schedule), now_ns, (-1, 0, 1)):
+    for start, _end, g in _occurrences(gaps, now_ns, (-1, 0, 1)):
         if start - buf <= now_ns < start:
             return g
     return None

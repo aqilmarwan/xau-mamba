@@ -53,7 +53,7 @@ from engine.risk.margin_guard import MarginZone, check_margin_level, margin_guar
 from engine.risk.plan import plan_entry
 from engine.risk.sizing import add_on_allowed
 
-__all__ = ["CHECK_NAMES", "DefaultRiskEngine"]
+__all__ = ["CHECK_NAMES", "DefaultRiskEngine", "build_risk_engine"]
 
 CHECK_NAMES: tuple[str, ...] = (
     "kill_switch",
@@ -90,7 +90,7 @@ class DefaultRiskEngine:
         self,
         config: RiskConfig,
         news: NewsCalendar,
-        spec: SymbolSpec,
+        spec: SymbolSpec | None = None,
         *,
         killed: bool = False,
         kill_reason: str | None = None,
@@ -130,7 +130,7 @@ class DefaultRiskEngine:
         return self._cooldown_until_ns
 
     @property
-    def spec(self) -> SymbolSpec:
+    def spec(self) -> SymbolSpec | None:
         return self._spec
 
     def update_spec(self, spec: SymbolSpec) -> None:
@@ -271,7 +271,9 @@ class DefaultRiskEngine:
         cfg = self._cfg
         lim = cfg.limits
         f = cfg.filters
-        schedule = self._spec.schedule
+        # Until a spec is known, the schedule is treated as empty: "market never open"
+        # blocks entries (fail closed) and the day lock falls back to 00:00 UTC.
+        schedule = self._spec.schedule if self._spec is not None else []
         out = _Collector(now_ns)
 
         # 1. kill triggers (latched)
@@ -379,7 +381,8 @@ class DefaultRiskEngine:
         brk = filters.check_daily_break(schedule, now_ns, f.daily_break_buffer_minutes)
         if not brk.passed:
             active.add("session")
-            self._edge(out, "session", RiskEventKind.SESSION_BLOCK, Severity.INFO, brk.reason)
+            msg = brk.reason if self._spec is not None else "block: symbol spec not known yet"
+            self._edge(out, "session", RiskEventKind.SESSION_BLOCK, Severity.INFO, msg)
             block.append("session / daily break")
         if f.flatten_before_daily_break:
             gap = filters.in_break_flatten_window(schedule, now_ns, f.daily_break_buffer_minutes)
@@ -476,3 +479,20 @@ class _Collector:
             key=lambda a: (_ACTION_ORDER[a.kind], -1 if a.position_id is None else a.position_id),
         )
         return list(self._events), actions
+
+
+def build_risk_engine(
+    risk: RiskConfig,
+    news: NewsCalendar | None = None,
+    spec: SymbolSpec | None = None,
+    *,
+    killed: bool = False,
+    kill_reason: str | None = None,
+) -> DefaultRiskEngine:
+    """Public constructor. ``spec`` may be omitted: every ``evaluate`` supplies one, and until
+    then ``check_limits`` treats the schedule as unknown and blocks entries (fail closed).
+    Live wiring should pass the spec loaded at startup so the weekend/break flatten works
+    from the first call."""
+    return DefaultRiskEngine(
+        risk, news or NewsCalendar(), spec, killed=killed, kill_reason=kill_reason
+    )

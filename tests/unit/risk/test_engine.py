@@ -111,3 +111,31 @@ def test_same_inputs_same_decisions() -> None:
 
 def test_check_limits_quiet_when_everything_is_fine() -> None:
     assert engine().check_limits(account(), [], [position()], market(), NOW) == ([], [])
+
+
+def test_build_risk_engine_factory_without_spec_fails_closed_until_spec_known() -> None:
+    from engine.config import load_risk
+    from engine.contracts import RiskActionKind, RiskEventKind
+    from engine.risk import build_risk_engine
+
+    e = build_risk_engine(load_risk())
+    assert isinstance(e, RiskEngine)
+    assert e.spec is None
+    ev, acts = e.check_limits(account(), [], [position()], market(), NOW)
+    assert [(x.kind, x.message) for x in ev] == [
+        (RiskEventKind.SESSION_BLOCK, "block: symbol spec not known yet")
+    ]
+    assert [a.kind for a in acts] == [RiskActionKind.BLOCK_ENTRIES]
+    # evaluate always carries a spec; afterwards check_limits uses it
+    d = e.evaluate(signal(), account(), [], spec(), market(), EM_MIN, NOW)
+    assert d.approved, d.reasons
+    assert e.check_limits(account(), [], [position()], market(), NOW + S) == ([], [])
+
+
+def test_build_risk_engine_restores_kill_flag() -> None:
+    from engine.config import load_risk
+    from engine.risk import build_risk_engine
+
+    e = build_risk_engine(load_risk(), killed=True, kill_reason="flag file")
+    assert e.killed
+    assert e.kill_reason == "flag file"
