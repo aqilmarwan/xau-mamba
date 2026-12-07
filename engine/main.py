@@ -30,6 +30,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import re
 import signal
 import time
 import uuid
@@ -91,6 +92,15 @@ LoopItem = Tick | Signal | ClosedTrade | KillState | object
 
 def _abs(path: Path) -> Path:
     return path if path.is_absolute() else REPO_ROOT / path
+
+
+_LABEL: Final = re.compile(r"^(?P<sid>.+):(?P<cid>[0-9a-f]{32})$")
+
+
+def _is_own_label(label: str | None, strategy_prefixes: set[str]) -> bool:
+    """True if ``label`` has the shape ``make_label`` gives one of our strategies."""
+    m = _LABEL.match(label or "")
+    return m is not None and m["sid"] in strategy_prefixes
 
 
 @dataclass
@@ -275,6 +285,7 @@ class Engine:
         await asyncio.sleep(0)  # let the subscriptions register
 
         await session.start()
+        self._check_reconcile_clean(sids)
         await ks.enforce_on_startup()
         self._spawn(ks.watch(), "kill-watch")
         self._spawn(md.run(), "market-data")
@@ -339,6 +350,35 @@ class Engine:
             for e in errors:
                 log.error("pre-flight: %s", e)
             raise RuntimeError("pre-flight failed: " + "; ".join(errors))
+
+    def _check_reconcile_clean(self, sids: Sequence[str]) -> None:
+        """BRIEF §11 "reconciliation clean" (go-live checklist C-10): after the startup
+        reconcile, every open position must carry a label one of our strategies made
+        (ADR-014) and every working order must have our client order id. Anything else
+        (opened by hand, another tool) blocks arming until a human resolves it and restarts.
+        The risk loop, protection and the kill switch keep running either way."""
+        assert self.portfolio is not None
+        ours = {make_label(sid, uuid.UUID(int=0)).rsplit(":", 1)[0] for sid in sids}
+        foreign = [
+            f"position {p.position_id} ({p.side} {p.lots} lots, label={p.label!r})"
+            for p in self.portfolio.positions
+            if not _is_own_label(p.label, ours)
+        ]
+        foreign += [
+            f"working order {o.broker_order_id} ({o.side} {o.lots} lots)"
+            for o in self.portfolio.working_orders
+            if o.client_order_id is None
+        ]
+        if not foreign:
+            return
+        msg = (
+            f"unattributed at startup: {'; '.join(foreign)}; strategy loop NOT armed "
+            "(close or cancel it in cTrader, then restart)"
+        )
+        self.preflight_errors.append(msg)
+        log.error("pre-flight: %s", msg)
+        self._event(RiskEventKind.RECONCILE_MISMATCH, Severity.CRITICAL, msg)
+        self.notifier.notify(msg, critical=True)
 
     def _check_first_tick(self, tick: Tick) -> None:
         skew_s = abs(tick.ts_ns - tick.recv_ts_ns) / NS_PER_S

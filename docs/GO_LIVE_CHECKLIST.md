@@ -17,7 +17,7 @@
 |---|---|---|---|
 | A. Hard rules (BRIEF §12) | 7 | 0 | 0 |
 | B. Risk controls (BRIEF §5), offline | 21 | 0 | 0 |
-| C. Testing and pre-flight (BRIEF §11) | 9 | 1 | 0 |
+| C. Testing and pre-flight (BRIEF §11) | 10 | 0 | 0 |
 | D. Connectivity and execution (BRIEF §3, §6) | 9 (offline) | 0 | 5 (demo part) |
 | E. Phase exit criteria (BRIEF §10) | 2 (E-5 on synthetic data only) | 0 | 6 |
 | F. Demo forward-test evidence | 0 | 0 | 9 |
@@ -74,13 +74,13 @@ Every item has independent property tests (written from the BRIEF, mutation-chec
 | C-1 | Unit tests for every sizing, risk and filter function | `tests/unit/risk/`, `tests/unit/gate/` (risk-engine) | PASS |
 | C-2 | Property-based tests | `tests/property/` (46 tests; 14 + 3 mutants all caught; see `docs/reviews/risk_review.md` §Method) | PASS |
 | C-3 | Replay determinism (same ticks → same decisions) | `tests/replay/test_replay_determinism.py`: across runs, across processes with different hash seeds, Parquet vs memory | PASS |
-| C-4 | Fault injection: disconnect mid-order, duplicate events, rejected orders, partial fills, stale data, token expiry, clock skew | `tests/fault/test_fault_injection.py` (21 scenarios, 5/5 green under CPU load), `tests/fakes/test_fake_broker.py` (rejections, partial fills), `tests/unit/auth/test_session.py::test_expired_token_refreshes_once_then_authorises` | PASS |
+| C-4 | Fault injection: disconnect mid-order, duplicate events, rejected orders, partial fills, stale data, token expiry, clock skew | `tests/fault/test_fault_injection.py` (22 scenarios; 21 of them ran 5/5 green under CPU load), `tests/fakes/test_fake_broker.py` (rejections, partial fills), `tests/unit/auth/test_session.py::test_expired_token_refreshes_once_then_authorises` | PASS |
 | C-5 | Pre-flight: environment shown loudly | Log line `xau-exec starting: ENV=DEMO …` (`engine/main.py`); `tests/unit/core/test_config.py::test_repo_config_loads_as_demo_with_openapi_route` | PASS |
 | C-6 | Pre-flight: symbol spec loaded | `engine/main.py` `_check_static_preflight` (empty schedule → refuse); `tests/unit/core/test_main_spec_archive.py` | PASS |
 | C-7 | Pre-flight: kill flag clear (or the engine starts killed) | E2E `test_kill_switch_flattens_in_under_2s_and_survives_restart`; RUNBOOK §2 drill | PASS |
 | C-8 | Pre-flight: clock in sync | E2E `tests/fault/test_fault_injection.py::test_large_clock_skew_is_caught_by_preflight`, `::test_small_clock_skew_does_not_block_trading` | PASS |
 | C-9 | The watchdog keeps the §5 controls from going silently offline | E2E `::test_m1_watchdog_kills_when_risk_checks_keep_failing`, `::test_m1_watchdog_kills_when_risk_checks_never_succeed` (both fail with the watchdog disabled) | PASS |
-| C-10 | **Pre-flight: reconciliation clean** | **Not gated.** On the first snapshot the portfolio adopts any position, including one opened by hand, with only an info log line. The strategy loop arms regardless. (Unprotected positions are still repaired or closed, and entries are blocked meanwhile.) Reported to the lead | **FAIL** (LOW) |
+| C-10 | Pre-flight: reconciliation clean | After the startup reconcile, any position without one of our strategies' labels (ADR-014) or any working order without our client id is a pre-flight error plus one CRITICAL `RECONCILE_MISMATCH`, and the strategy loop does not arm (`engine/main.py`). The risk loop, protection and the kill switch keep running. E2E `tests/fault/test_fault_injection.py::test_c10_unattributed_position_at_startup_blocks_arming`; control: an own-labelled position arms (`::test_kill_switch_flattens_in_under_2s_and_survives_restart`); `tests/unit/core/test_main_preflight_reconcile.py` | PASS |
 
 ## D. Connectivity and execution (BRIEF §3, §6)
 

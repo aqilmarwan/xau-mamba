@@ -9,12 +9,14 @@ is a real regression: report it to the owner.
 
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from engine.contracts import ClosedWindow, OrderState, OrderType, RiskEventKind, Side
+from engine.orders.manager import make_label
 from tests.fakes.fake_broker import DisconnectAt, OrderScript
 from tests.fakes.specs import xauusd_spec
 from tests.fault.harness import (
@@ -134,8 +136,17 @@ async def test_kill_switch_flattens_in_under_2s_and_survives_restart(tmp_path: P
     """BRIEF §5.2 kill switch: cancel all pending, close all at market, stop the strategy loop,
     write a persistent flag; restart needs a manual reset. BRIEF §10 Phase 4: flat in < 2 s."""
     h = FaultHarness(tmp_path)
-    # In profit with SL at breakeven, so a LIMIT add is allowed (BRIEF §5.1 add-on rule).
-    pid = h.broker.seed_position(Side.BUY, "0.01", "1995.00", sl="1995.00", tp="2010.00")
+    # OUR position (attributable label, C-10), in profit with SL at breakeven, so a LIMIT add
+    # is allowed (BRIEF §5.1 add-on rule).
+    pid = h.broker.seed_position(
+        Side.BUY,
+        "0.01",
+        "1995.00",
+        sl="1995.00",
+        tp="2010.00",
+        strategy_id=STRATEGY_ID,
+        label=make_label(STRATEGY_ID, uuid.uuid4()),
+    )
     await h.start()
     try:
         h.signal(Side.BUY, OrderType.LIMIT, limit_offset=D(20))  # rests: a working order
@@ -474,5 +485,26 @@ async def test_m1_watchdog_kills_when_risk_checks_never_succeed(
         assert kill_flag(h).exists()
         assert h.placed() == 0
         h.assert_no_violations()
+    finally:
+        await h.stop()
+
+
+async def test_c10_unattributed_position_at_startup_blocks_arming(tmp_path: Path) -> None:
+    """BRIEF §11 pre-flight 'reconciliation clean' (checklist C-10): a position the engine
+    cannot attribute (e.g. opened by hand in cTrader) found by the startup reconcile raises a
+    CRITICAL RECONCILE_MISMATCH and a pre-flight error, and the strategy loop never arms.
+    Control: the same position carrying our label arms normally (kill-switch test above)."""
+    h = FaultHarness(tmp_path)
+    h.broker.seed_position(Side.BUY, "0.01", "1995.00", sl="1990.00", tp="2010.00")  # foreign
+    await h.start()
+    try:
+        await h.run_for(1)
+        mismatch = [e for e in h.events if e.kind is RiskEventKind.RECONCILE_MISMATCH]
+        assert mismatch
+        assert mismatch[0].severity.value == "critical"
+        assert h.engine.preflight_errors
+        h.signal(Side.BUY)
+        await h.run_for(1.5)
+        assert h.placed() == 0
     finally:
         await h.stop()

@@ -71,6 +71,7 @@ Only one engine can run at a time (`state/engine.lock`).
 | `pre-flight failed: <strategy> needs timeframe '…', not in config` (engine exits) | `config/default.yaml` `timeframes` is missing one the strategy needs | Add the timeframe (lead-owned config) |
 | `clock out of sync: broker vs local X s > 2.0 s; strategy loop NOT armed (check NTP)` | Local clock is off (limit `preflight.max_clock_skew_s`) | Fix NTP, then restart. The risk loop and kill switch still run, but no strategy orders |
 | `no tick received since start; strategy loop not armed` (CRITICAL `STALE_DATA`, after `preflight.first_tick_timeout_s` = 30 s) | No price feed. The market may be closed (weekend or holiday), or the subscription failed | Check the market hours. If it's open, restart |
+| `unattributed at startup: position … (label=…); strategy loop NOT armed (close or cancel it in cTrader, then restart)` (CRITICAL `RECONCILE_MISMATCH`) | The startup reconcile found a position without one of our labels, or a pending order without our client id (e.g. opened by hand) | Close or cancel it in cTrader, then restart. The risk loop, protection and the kill switch keep running meanwhile |
 | `pre-flight passed; strategy loop armed (killed=False)` | Ready | Nothing |
 | `… armed (killed=True)` | The kill flag exists: the engine flattens and won't trade | See §3 reset |
 
@@ -120,7 +121,7 @@ The flag file is the only source of truth for "killed" (ADR-018). The `kill_stat
 - **Disconnects:** the engine reconnects with backoff and jitter. Every reconnect is followed by a reconcile, and **no new order is sent until the reconcile has finished** (ADR-011). Alerts on the dashboard: `DISCONNECTED`, and connection state changes.
 - **Unknown outcomes:** if an order was in flight when the link dropped, every new order is blocked until the broker's truth resolves it. The truth means a working order with our id, a position with our label (ADR-014), or the deal history (ADR-017). **It is never re-sent** (BRIEF §12). An order is declared lost only when two reconciles and the deal history show no trace of it.
 - **`RECONCILE_MISMATCH`:**
-  - **CRITICAL:** a position the engine can't attribute, e.g. opened by hand in cTrader.
+  - **CRITICAL:** a position the engine can't attribute, e.g. opened by hand in cTrader. At startup this also stops the strategy loop arming (§2 pre-flight table).
   - **WARN:** an expected position vanished without a close report, or the lot sizes differ.
   - The engine adopts the broker's numbers.
   - **Action:** look in cTrader. A position you opened by hand counts towards margin and the same-direction rule. Close it in cTrader, or use the kill switch.
