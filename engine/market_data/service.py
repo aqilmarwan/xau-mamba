@@ -14,12 +14,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Callable, Sequence
 
 from engine.bus import Bus
 from engine.contracts import Bar, BrokerGateway, SymbolSpec, Tick, Topic
 from engine.market_data.bars import BarBuilder
 from engine.market_data.recorder import TickRecorder
+from engine.market_data.spec_archive import SpecArchive
 from engine.transport.errors import BrokerError
 
 log = logging.getLogger(__name__)
@@ -35,6 +37,8 @@ class MarketDataService:
         timeframes: Sequence[str],
         recorder: TickRecorder | None = None,
         resubscribe_s: float = 0.5,
+        spec_archive: SpecArchive | None = None,
+        clock_ns: Callable[[], int] = time.time_ns,
     ) -> None:
         self._gw = gateway
         self._bus = bus
@@ -47,6 +51,23 @@ class MarketDataService:
         self.ticks = 0
         self._stopped = False
         self._resubscribe_s = resubscribe_s
+        self.spec_archive = spec_archive
+        self._clock = clock_ns
+        self._archive(spec)
+
+    def update_spec(self, spec: SymbolSpec) -> None:
+        """Adopt a refreshed spec (call on every periodic ``symbol_spec()`` refresh); a changed
+        spec is snapshotted next to the ticks for research."""
+        self.spec = spec
+        self._archive(spec)
+
+    def _archive(self, spec: SymbolSpec) -> None:
+        if self.spec_archive is None:
+            return
+        try:
+            self.spec_archive.record(spec, self._clock())
+        except OSError:
+            log.exception("could not write the spec snapshot")
 
     def on_tick(self, fn: Callable[[Tick], None]) -> None:
         self._tick_listeners.append(fn)
