@@ -38,6 +38,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/backtests/{run_id}/comparison": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Comparison
+         * @description The run against what the engine has actually done on demo/live (same definitions).
+         */
+        get: operations["get_comparison_backtests__run_id__comparison_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/equity": {
         parameters: {
             query?: never;
@@ -185,10 +205,40 @@ export interface components {
             /** Ts Ns */
             ts_ns: number;
         };
-        /** BacktestDetail */
+        /**
+         * BacktestComparison
+         * @description ``GET /backtests/{run_id}/comparison``: the run against what demo/live has actually done.
+         */
+        BacktestComparison: {
+            backtest: components["schemas"]["ComparisonSide"];
+            live: components["schemas"]["ComparisonSide"];
+            /** Notes */
+            notes: string[];
+            /** Run Id */
+            run_id: string;
+        };
+        /**
+         * BacktestDetail
+         * @description ``GET /backtests/{run_id}``. ``metrics``/``meta`` are the run's JSON files verbatim
+         *     (quant-research's format, see ``metrics.definitions`` inside); the page renders them.
+         */
         BacktestDetail: {
+            /** Created Utc */
+            created_utc?: string | null;
+            /** Data Source */
+            data_source?: string | null;
             /** Equity */
-            equity: components["schemas"]["EquityPoint"][];
+            equity: components["schemas"]["BacktestEquityPoint"][];
+            /** Fill Rate */
+            fill_rate?: number | null;
+            /** First Ts Ns */
+            first_ts_ns?: number | null;
+            /** Killed */
+            killed?: boolean | null;
+            /** Last Ts Ns */
+            last_ts_ns?: number | null;
+            /** Max Drawdown Pct */
+            max_drawdown_pct?: number | null;
             /** Meta */
             meta: {
                 [key: string]: unknown;
@@ -198,22 +248,63 @@ export interface components {
                 [key: string]: unknown;
             };
             /** N Trades */
-            n_trades: number;
+            n_trades?: number | null;
+            /** N Trades File */
+            n_trades_file: number;
+            /** Net Pnl Usd */
+            net_pnl_usd?: string | null;
             /** Run Id */
             run_id: string;
+            /** Sharpe Per Trade Gate */
+            sharpe_per_trade_gate?: number | null;
+            /** Strategy Id */
+            strategy_id?: string | null;
+            /** Total Return Pct */
+            total_return_pct?: number | null;
         };
-        /** BacktestRun */
+        /** BacktestEquityPoint */
+        BacktestEquityPoint: {
+            /** Balance */
+            balance: string;
+            /** Drawdown Pct */
+            drawdown_pct: number;
+            /** Equity */
+            equity: string;
+            /** Ts Ns */
+            ts_ns: number;
+        };
+        /**
+         * BacktestRun
+         * @description One row of the run list (``GET /backtests``). Every field is optional so a run written
+         *     by an older or newer backtest writer still lists.
+         */
         BacktestRun: {
-            /** Meta */
-            meta: {
-                [key: string]: unknown;
-            };
-            /** Metrics */
-            metrics: {
-                [key: string]: unknown;
-            };
+            /** Created Utc */
+            created_utc?: string | null;
+            /** Data Source */
+            data_source?: string | null;
+            /** Fill Rate */
+            fill_rate?: number | null;
+            /** First Ts Ns */
+            first_ts_ns?: number | null;
+            /** Killed */
+            killed?: boolean | null;
+            /** Last Ts Ns */
+            last_ts_ns?: number | null;
+            /** Max Drawdown Pct */
+            max_drawdown_pct?: number | null;
+            /** N Trades */
+            n_trades?: number | null;
+            /** Net Pnl Usd */
+            net_pnl_usd?: string | null;
             /** Run Id */
             run_id: string;
+            /** Sharpe Per Trade Gate */
+            sharpe_per_trade_gate?: number | null;
+            /** Strategy Id */
+            strategy_id?: string | null;
+            /** Total Return Pct */
+            total_return_pct?: number | null;
         };
         /** Bar */
         Bar: {
@@ -259,6 +350,38 @@ export interface components {
             side: components["schemas"]["Side"];
             /** Strategy Id */
             strategy_id: string | null;
+        };
+        /**
+         * ComparisonSide
+         * @description Backtest or demo/live figures on identical definitions. ``None`` = no data yet.
+         */
+        ComparisonSide: {
+            /** Avg Slippage Usd Per Oz */
+            avg_slippage_usd_per_oz: number | null;
+            /** Fill Rate */
+            fill_rate: number | null;
+            /** First Ts Ns */
+            first_ts_ns: number | null;
+            /** Label */
+            label: string;
+            /** Last Ts Ns */
+            last_ts_ns: number | null;
+            /** Latency Note */
+            latency_note: string | null;
+            /** Latency P50 Ms */
+            latency_p50_ms: number | null;
+            /** Latency P95 Ms */
+            latency_p95_ms: number | null;
+            /** N Trades */
+            n_trades: number;
+            /** Net Pnl Usd */
+            net_pnl_usd: string | null;
+            /** Orders Filled */
+            orders_filled: number | null;
+            /** Orders Sent */
+            orders_sent: number | null;
+            /** Sharpe Per Trade */
+            sharpe_per_trade: number | null;
         };
         /**
          * ConnectionState
@@ -875,6 +998,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BacktestDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_comparison_backtests__run_id__comparison_get: {
+        parameters: {
+            query?: {
+                from?: number | null;
+                to?: number | null;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BacktestComparison"];
                 };
             };
             /** @description Validation Error */

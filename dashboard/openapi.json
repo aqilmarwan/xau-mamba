@@ -63,15 +63,124 @@
         "title": "AccountState",
         "type": "object"
       },
+      "BacktestComparison": {
+        "additionalProperties": false,
+        "description": "``GET /backtests/{run_id}/comparison``: the run against what demo/live has actually done.",
+        "properties": {
+          "backtest": {
+            "$ref": "#/components/schemas/ComparisonSide"
+          },
+          "live": {
+            "$ref": "#/components/schemas/ComparisonSide"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "backtest",
+          "live",
+          "notes"
+        ],
+        "title": "BacktestComparison",
+        "type": "object"
+      },
       "BacktestDetail": {
         "additionalProperties": false,
+        "description": "``GET /backtests/{run_id}``. ``metrics``/``meta`` are the run's JSON files verbatim\n(quant-research's format, see ``metrics.definitions`` inside); the page renders them.",
         "properties": {
+          "created_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Utc"
+          },
+          "data_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Source"
+          },
           "equity": {
             "items": {
-              "$ref": "#/components/schemas/EquityPoint"
+              "$ref": "#/components/schemas/BacktestEquityPoint"
             },
             "title": "Equity",
             "type": "array"
+          },
+          "fill_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill Rate"
+          },
+          "first_ts_ns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Ts Ns"
+          },
+          "killed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Killed"
+          },
+          "last_ts_ns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ts Ns"
+          },
+          "max_drawdown_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Drawdown Pct"
           },
           "meta": {
             "additionalProperties": true,
@@ -84,12 +193,67 @@
             "type": "object"
           },
           "n_trades": {
-            "title": "N Trades",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Trades"
+          },
+          "n_trades_file": {
+            "title": "N Trades File",
             "type": "integer"
+          },
+          "net_pnl_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Pnl Usd"
           },
           "run_id": {
             "title": "Run Id",
             "type": "string"
+          },
+          "sharpe_per_trade_gate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sharpe Per Trade Gate"
+          },
+          "strategy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Id"
+          },
+          "total_return_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Return Pct"
           }
         },
         "required": [
@@ -97,33 +261,184 @@
           "meta",
           "metrics",
           "equity",
-          "n_trades"
+          "n_trades_file"
         ],
         "title": "BacktestDetail",
         "type": "object"
       },
-      "BacktestRun": {
+      "BacktestEquityPoint": {
         "additionalProperties": false,
         "properties": {
-          "meta": {
-            "additionalProperties": true,
-            "title": "Meta",
-            "type": "object"
+          "balance": {
+            "title": "Balance",
+            "type": "string"
           },
-          "metrics": {
-            "additionalProperties": true,
-            "title": "Metrics",
-            "type": "object"
+          "drawdown_pct": {
+            "title": "Drawdown Pct",
+            "type": "number"
+          },
+          "equity": {
+            "title": "Equity",
+            "type": "string"
+          },
+          "ts_ns": {
+            "minimum": 0.0,
+            "title": "Ts Ns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ts_ns",
+          "equity",
+          "balance",
+          "drawdown_pct"
+        ],
+        "title": "BacktestEquityPoint",
+        "type": "object"
+      },
+      "BacktestRun": {
+        "additionalProperties": false,
+        "description": "One row of the run list (``GET /backtests``). Every field is optional so a run written\nby an older or newer backtest writer still lists.",
+        "properties": {
+          "created_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Utc"
+          },
+          "data_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Source"
+          },
+          "fill_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill Rate"
+          },
+          "first_ts_ns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Ts Ns"
+          },
+          "killed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Killed"
+          },
+          "last_ts_ns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ts Ns"
+          },
+          "max_drawdown_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Drawdown Pct"
+          },
+          "n_trades": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Trades"
+          },
+          "net_pnl_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Pnl Usd"
           },
           "run_id": {
             "title": "Run Id",
             "type": "string"
+          },
+          "sharpe_per_trade_gate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sharpe Per Trade Gate"
+          },
+          "strategy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Id"
+          },
+          "total_return_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Return Pct"
           }
         },
         "required": [
-          "run_id",
-          "meta",
-          "metrics"
+          "run_id"
         ],
         "title": "BacktestRun",
         "type": "object"
@@ -254,6 +569,158 @@
           "closed_ts_ns"
         ],
         "title": "ClosedTrade",
+        "type": "object"
+      },
+      "ComparisonSide": {
+        "additionalProperties": false,
+        "description": "Backtest or demo/live figures on identical definitions. ``None`` = no data yet.",
+        "properties": {
+          "avg_slippage_usd_per_oz": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Slippage Usd Per Oz"
+          },
+          "fill_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill Rate"
+          },
+          "first_ts_ns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Ts Ns"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_ts_ns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ts Ns"
+          },
+          "latency_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Note"
+          },
+          "latency_p50_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency P50 Ms"
+          },
+          "latency_p95_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency P95 Ms"
+          },
+          "n_trades": {
+            "title": "N Trades",
+            "type": "integer"
+          },
+          "net_pnl_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Pnl Usd"
+          },
+          "orders_filled": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orders Filled"
+          },
+          "orders_sent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orders Sent"
+          },
+          "sharpe_per_trade": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sharpe Per Trade"
+          }
+        },
+        "required": [
+          "label",
+          "n_trades",
+          "orders_sent",
+          "orders_filled",
+          "fill_rate",
+          "avg_slippage_usd_per_oz",
+          "sharpe_per_trade",
+          "net_pnl_usd",
+          "latency_p50_ms",
+          "latency_p95_ms",
+          "latency_note",
+          "first_ts_ns",
+          "last_ts_ns"
+        ],
+        "title": "ComparisonSide",
         "type": "object"
       },
       "ConnectionState": {
@@ -1969,6 +2436,80 @@
           }
         },
         "summary": "Get Backtest"
+      }
+    },
+    "/backtests/{run_id}/comparison": {
+      "get": {
+        "description": "The run against what the engine has actually done on demo/live (same definitions).",
+        "operationId": "get_comparison_backtests__run_id__comparison_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestComparison"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Comparison"
       }
     },
     "/equity": {

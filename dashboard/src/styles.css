@@ -172,3 +172,33 @@ th:last-child, td:last-child { padding-right: 0; }
 
 @keyframes pulse { 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ------------------------------------------------------------------ nav + backtests */
+.nav { display: flex; gap: 4px; margin-left: 6px; }
+.nav a { color: var(--text-dim); text-decoration: none; padding: 6px 12px; border-radius: 8px; font-size: 14px; min-height: 32px; display: inline-flex; align-items: center; }
+.nav a:hover { color: var(--text); }
+.nav a[aria-current="page"] { color: var(--text); background: var(--panel-2); border: 1px solid var(--line); }
+
+.bt-layout { display: grid; gap: var(--gap); grid-template-columns: minmax(0, 1fr); align-items: start; }
+@media (min-width: 900px) { .bt-layout { grid-template-columns: 320px minmax(0, 1fr); } .bt-list { position: sticky; top: 64px; max-height: calc(100dvh - 80px); overflow-y: auto; } }
+.bt-detail { display: grid; gap: var(--gap); min-width: 0; }
+.runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.runs a { display: grid; gap: 3px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); color: inherit; text-decoration: none; }
+.runs a:hover { border-color: #36425a; }
+.runs a[aria-current="true"] { border-color: var(--gold); }
+.runid { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runid-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.panel-right { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.stats-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.metrics .msec { margin-bottom: 14px; }
+.metrics .msec:last-child { margin-bottom: 0; }
+.metrics dl { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 720px) { .metrics dl { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; } }
+.mrow { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,.04); font-size: 13.5px; }
+.mrow dt { color: var(--text-dim); }
+.mrow dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+.msec-muted { opacity: .75; border-top: 1px dashed var(--line); padding-top: 10px; }
+.cmp-foot { margin-top: 8px; }
+.banner.banner-warn { margin-bottom: 10px; }

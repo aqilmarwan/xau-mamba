@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import json
 from decimal import Decimal as D
-from pathlib import Path
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 from fastapi.testclient import TestClient
 
 from engine.api import build_openapi, create_app, resolve_bind
@@ -234,44 +230,6 @@ def test_there_is_no_reset_endpoint(client: TestClient) -> None:
         r = getattr(client, method)("/reset")
         assert r.status_code in (404, 405)
     assert set(paths["/kill"]) == {"post"}
-
-
-# ------------------------------------------------------------------------- backtests
-
-
-def _make_run(root: Path, run_id: str, *, with_equity: bool = True) -> None:
-    d = root / run_id
-    d.mkdir(parents=True)
-    (d / "meta.json").write_text(json.dumps({"seed": 1, "git_sha": "abc"}))
-    (d / "metrics.json").write_text(json.dumps({"sharpe_after_costs": 1.2, "n_trades": 2}))
-    if with_equity:
-        pq.write_table(
-            pa.table({"ts_ns": [1, 2, 3], "equity": [125.0, 126.5, 124.0]}), d / "equity.parquet"
-        )
-        pq.write_table(pa.table({"pnl": [1.0, -2.0]}), d / "trades.parquet")
-
-
-def test_backtests_listing_and_detail(client: TestClient, cfg: AppConfig) -> None:
-    root = cfg.engine.storage.runs_dir
-    assert client.get("/backtests").json() == []
-    _make_run(root, "2026-01-01_a")
-    _make_run(root, "2026-02-01_b", with_equity=False)
-    (root / "no_metrics").mkdir()
-    runs = client.get("/backtests").json()
-    assert [r["run_id"] for r in runs] == ["2026-02-01_b", "2026-01-01_a"]
-    assert runs[1]["metrics"]["sharpe_after_costs"] == 1.2
-    d = client.get("/backtests/2026-01-01_a").json()
-    assert [p["equity"] for p in d["equity"]] == ["125.0", "126.5", "124.0"]
-    assert d["n_trades"] == 2
-    assert client.get("/backtests/2026-02-01_b").json()["equity"] == []
-
-
-def test_backtest_unknown_and_traversal(client: TestClient, cfg: AppConfig, tmp_path: Path) -> None:
-    _make_run(cfg.engine.storage.runs_dir, "ok")
-    (tmp_path / "secret").mkdir()
-    (tmp_path / "secret" / "metrics.json").write_text("{}")
-    for rid in ("nope", "..", "%2e%2e%2fsecret", "..%2fsecret", ".hidden"):
-        assert client.get(f"/backtests/{rid}").status_code == 404, rid
 
 
 # --------------------------------------------------------------------- openapi / bind

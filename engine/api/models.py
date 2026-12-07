@@ -86,14 +86,66 @@ class LimitsView(Contract):
 
 
 class BacktestRun(Contract):
+    """One row of the run list (``GET /backtests``). Every field is optional so a run written
+    by an older or newer backtest writer still lists."""
+
     run_id: str
-    meta: dict[str, Any]
-    metrics: dict[str, Any]
+    strategy_id: str | None = None
+    created_utc: str | None = None
+    data_source: str | None = None
+    first_ts_ns: int | None = None
+    last_ts_ns: int | None = None
+    n_trades: int | None = None
+    net_pnl_usd: str | None = None  # AFTER costs
+    total_return_pct: float | None = None  # AFTER costs
+    max_drawdown_pct: float | None = None
+    sharpe_per_trade_gate: float | None = None  # AFTER costs, per trade, not annualised
+    fill_rate: float | None = None
+    killed: bool | None = None
+
+
+class BacktestEquityPoint(Contract):
+    ts_ns: TsNs
+    equity: str
+    balance: str
+    drawdown_pct: float  # from the running peak, percent
 
 
 class BacktestDetail(BacktestRun):
-    equity: list[EquityPoint]
+    """``GET /backtests/{run_id}``. ``metrics``/``meta`` are the run's JSON files verbatim
+    (quant-research's format, see ``metrics.definitions`` inside); the page renders them."""
+
+    meta: dict[str, Any]
+    metrics: dict[str, Any]
+    equity: list[BacktestEquityPoint]
+    n_trades_file: int
+
+
+class ComparisonSide(Contract):
+    """Backtest or demo/live figures on identical definitions. ``None`` = no data yet."""
+
+    label: str  # "backtest" | "demo" | "live"
     n_trades: int
+    orders_sent: int | None
+    orders_filled: int | None
+    fill_rate: float | None  # filled entry orders / entry orders sent
+    avg_slippage_usd_per_oz: float | None  # adverse vs limit price, filled LIMIT/STOP orders
+    sharpe_per_trade: float | None  # AFTER costs, the Sharpe gate's per-trade statistic
+    net_pnl_usd: str | None
+    latency_p50_ms: float | None
+    latency_p95_ms: float | None
+    latency_note: str | None
+    first_ts_ns: int | None
+    last_ts_ns: int | None
+
+
+class BacktestComparison(Contract):
+    """``GET /backtests/{run_id}/comparison``: the run against what demo/live has actually done."""
+
+    run_id: str
+    backtest: ComparisonSide
+    live: ComparisonSide
+    notes: list[str]
 
 
 # ------------------------------------------------------------------ WebSocket envelope

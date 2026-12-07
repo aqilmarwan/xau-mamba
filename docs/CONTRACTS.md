@@ -196,6 +196,7 @@ REST:
 - `GET /latency/summary`
 - `GET /backtests`
 - `GET /backtests/{run_id}`
+- `GET /backtests/{run_id}/comparison`: backtest vs demo/live on identical definitions (gate-basis Sharpe, fill rate, adverse slippage, latency); live side empty with a note when there is no data (additive, T2.7)
 - `POST /kill` (body `{confirm: "KILL"}`)
 - **No reset endpoint.**
 

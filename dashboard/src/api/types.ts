@@ -22,3 +22,7 @@ export type BacktestRun = S["BacktestRun"];
 export type WsMessage = S["WsMessage"];
 export type RiskEventKind = RiskEvent["kind"];
 export type Severity = RiskEvent["severity"];
+export type BacktestDetail = S["BacktestDetail"];
+export type BacktestEquityPoint = S["BacktestEquityPoint"];
+export type BacktestComparison = S["BacktestComparison"];
+export type ComparisonSide = S["ComparisonSide"];

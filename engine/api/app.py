@@ -3,24 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
-import pyarrow.parquet as pq
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
 
+from engine.api import backtests
 from engine.api.hub import Hub
 from engine.api.models import (
     WS_ADAPTER,
+    BacktestComparison,
     BacktestDetail,
     BacktestRun,
     EquityPoint,
@@ -43,7 +42,6 @@ from engine.contracts import (
 )
 from engine.storage import Database
 
-_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 MAX_EQUITY_POINTS = 2000
 KILL_REASON = "manual: dashboard kill button"
 
@@ -180,16 +178,48 @@ def create_app(
 
     @app.get("/backtests")
     async def list_backtests() -> list[BacktestRun]:
-        return await asyncio.to_thread(_list_runs, runs_dir)
+        return await asyncio.to_thread(backtests.list_runs, runs_dir)
 
     @app.get("/backtests/{run_id}")
     async def get_backtest(run_id: str) -> BacktestDetail:
-        if not _RUN_ID.match(run_id):
+        if not backtests.RUN_ID.match(run_id):
             raise HTTPException(404, "unknown run")
-        run = await asyncio.to_thread(_load_run, runs_dir, run_id)
+        run = await asyncio.to_thread(backtests.load_run, runs_dir, run_id)
         if run is None:
             raise HTTPException(404, "unknown run")
         return run
+
+    @app.get("/backtests/{run_id}/comparison")
+    async def get_comparison(
+        run_id: str,
+        from_ts_ns: Annotated[int | None, Query(alias="from", ge=0)] = None,
+        to_ts_ns: Annotated[int | None, Query(alias="to", ge=0)] = None,
+    ) -> BacktestComparison:
+        """The run against what the engine has actually done on demo/live (same definitions)."""
+        if not backtests.RUN_ID.match(run_id):
+            raise HTTPException(404, "unknown run")
+        bt = await asyncio.to_thread(backtests.backtest_side, runs_dir, run_id)
+        if bt is None:
+            raise HTTPException(404, "unknown run")
+        trades = await db.closed_trades(from_ts_ns, to_ts_ns)
+        orders = await db.orders_between(from_ts_ns, to_ts_ns)
+        execs = await db.executions_between(from_ts_ns, to_ts_ns)
+        ack = tracker.latency_summary().stages.get("send_to_ack")
+        live = backtests.live_side(
+            cfg.engine.env,
+            trades,
+            orders,
+            execs,
+            None if ack is None else (ack.p50, ack.p95),
+        )
+        notes = []
+        if live.n_trades == 0 and not live.orders_sent:
+            notes.append(f"No {cfg.engine.env} trades or orders recorded yet.")
+        elif live.n_trades < 30:
+            notes.append(
+                f"Only {live.n_trades} {cfg.engine.env} trades: Sharpe is not meaningful yet."
+            )
+        return BacktestComparison(run_id=run_id, backtest=bt, live=live, notes=notes)
 
     @app.post("/kill", status_code=202)
     async def post_kill(body: KillRequest) -> KillResponse:
@@ -241,65 +271,6 @@ def create_app(
 
     _install_openapi(app)
     return app
-
-
-# --------------------------------------------------------------------------- backtests
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _list_runs(runs_dir: Path) -> list[BacktestRun]:
-    if not runs_dir.is_dir():
-        return []
-    runs = [
-        BacktestRun(
-            run_id=d.name, meta=_read_json(d / "meta.json"), metrics=_read_json(d / "metrics.json")
-        )
-        for d in runs_dir.iterdir()
-        if d.is_dir() and _RUN_ID.match(d.name) and (d / "metrics.json").is_file()
-    ]
-    return sorted(runs, key=lambda r: r.run_id, reverse=True)
-
-
-def _columns(table: Any) -> tuple[list[str], list[Any]]:
-    return list(table.column_names), [table.column(n) for n in table.column_names]
-
-
-def _load_run(runs_dir: Path, run_id: str) -> BacktestDetail | None:
-    d = runs_dir / run_id
-    if not d.is_dir() or not (d / "metrics.json").is_file():
-        return None
-    equity: list[EquityPoint] = []
-    eq_path = d / "equity.parquet"
-    if eq_path.is_file():
-        cols = {n: c.to_pylist() for n, c in zip(*_columns(pq.read_table(eq_path)), strict=True)}
-        ts_col = next((c for c in ("ts_ns", "ts") if c in cols), None)
-        if ts_col is not None and "equity" in cols:
-            bal = cols.get("balance", cols["equity"])
-            equity = _downsample(
-                [
-                    EquityPoint(ts_ns=int(t), equity=str(e), balance=str(b))
-                    for t, e, b in zip(cols[ts_col], cols["equity"], bal, strict=True)
-                ],
-                MAX_EQUITY_POINTS,
-            )
-    n_trades = 0
-    tr_path = d / "trades.parquet"
-    if tr_path.is_file():
-        n_trades = pq.read_metadata(tr_path).num_rows
-    return BacktestDetail(
-        run_id=run_id,
-        meta=_read_json(d / "meta.json"),
-        metrics=_read_json(d / "metrics.json"),
-        equity=equity,
-        n_trades=n_trades,
-    )
 
 
 # ----------------------------------------------------------------------------- openapi

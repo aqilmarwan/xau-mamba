@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { notificationsSupported } from "../lib/alerts";
 import { fmtAge, fmtTime } from "../lib/format";
 import type { LiveState } from "../lib/live";
@@ -22,7 +22,7 @@ export function pricesStatus(
   return stale ? { text: "stale", tone: "warn" } : { text: "live", tone: "ok" };
 }
 
-export function Header(props: { s: LiveState; now: number; marketStale: boolean }) {
+export function Header(props: { s: LiveState; now: number; marketStale: boolean; nav?: ReactNode }) {
   const { s, now } = props;
   const env = s.limits?.env;
   const tz = s.limits?.display_tz ?? "UTC";
@@ -41,6 +41,7 @@ export function Header(props: { s: LiveState; now: number; marketStale: boolean 
           </span>
         ) : null}
         <span className="dim sym">{s.limits?.symbol}</span>
+        {props.nav}
       </div>
       <div className="topbar-right">
         <Pill tone={s.ws === "open" ? "ok" : s.ws === "connecting" ? "warn" : "bad"} title={`last message ${fmtAge(age)} ago`}>
