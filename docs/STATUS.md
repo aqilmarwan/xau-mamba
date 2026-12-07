@@ -15,13 +15,16 @@ Each agent edits **only its own section**. Format: `STATE: task`, then bullet no
 | **3** | Demo forward test | Everyone fixes their own modules; quant-research: weekly live-vs-backtest comparison; qa-verifier: runbook and go-live checklist | ≥ 2–4 weeks on demo; checklist filled in → **human decides on live** |
 
 ## lead
-IN PROGRESS: Wave 0
-- Pivot applied (ADR-006). Kit committed (bb5879f).
-- T0.1c FIX spike → broker-connectivity (priority), then T0.1a read-only Open API spike, then T0.2 findings.
-- Lead doing T0.3 scaffold, T0.4 contracts, T0.5 bus + config loader, T0.6 make verify.
+IN PROGRESS: Wave 0 (waiting on T0.1c / T0.2 from broker-connectivity to freeze CONTRACTS)
+- Pivot applied (ADR-006).
+- DONE T0.3 scaffold (pyproject + uv.lock, package layout, ruff/mypy strict/pytest with `demo` marker).
+- DONE T0.4 contracts in `engine/contracts/` (DRAFT, mirrors docs/CONTRACTS.md; JSON round-trip tests).
+- DONE T0.5 `engine/bus.py` + `config/default.yaml` + `engine/config.py` (risk.yaml loaded read-only).
+- DONE T0.6 `make verify` green: 88 tests. Commit 3e49c6d.
+- Next: apply connectivity findings → freeze CONTRACTS (ADR) → Wave 0 report.
 
 ## broker-connectivity
-IDLE
+IN PROGRESS: T0.1c FIX spike on demo (scripts/spike_fix.py), then T0.1a, T0.2
 
 ## risk-engine
 IDLE
